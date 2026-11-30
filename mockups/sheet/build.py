@@ -64,7 +64,9 @@ def topbar(extra_cls=""):
     return f"""
   <header class="topbar {extra_cls}">
     <div class="brand"><img src="{LOGO_SM}" alt="Ember logo"><span>Ember</span></div>
-    <div class="top-actions">{btn('search','Search')}{btn('theme','Theme')}{btn('settings','Settings')}</div>
+    <div class="top-actions">{btn('search','Search')}{btn('theme','Theme')}{btn('settings','Settings')}
+      <div class="profile" aria-label="Signed in as Sam Carter"><div class="avatar" role="img" aria-label="Profile picture"></div><span>Sam Carter</span></div>
+    </div>
   </header>"""
 
 
@@ -145,12 +147,11 @@ def screen_login():
         o = rnd.uniform(.15, .7)
         dots.append(f'<i style="left:{x:.1f}%;top:{y:.1f}%;width:{s}px;height:{s}px;opacity:{o:.2f}"></i>')
     return f"""
-<div class="window s-login">
+<div class="window s-login pal-teal">
   <div class="particles" aria-hidden="true">{''.join(dots)}</div>
   <div class="login">
     <div class="login-logo"><img src="{LOGO_LG}" alt="Ember glowing coal logo"></div>
     <h2 class="login-name">Ember</h2>
-    <p class="login-ar" lang="ar" dir="rtl">جمر</p>
     <button class="connect">{ic('note')}<span>Connect with Spotify</span></button>
     <p class="login-note">Requires Spotify Premium</p>
   </div>
@@ -160,7 +161,7 @@ def screen_login():
 
 def screen_flow():
     return f"""
-<div class="window s-flow">{topbar()}
+<div class="window s-flow pal-purple">{topbar()}
   <main class="stage">
     <section class="player">
       <div class="carousel">
@@ -182,7 +183,7 @@ def screen_wave():
         h = max(0.08, min(1.0, env * rnd.uniform(0.45, 1.05)))
         bars.append(f'<i style="height:{h*100:.0f}%"></i>')
     return f"""
-<div class="window s-wave">
+<div class="window s-wave pal-orange">
   <div class="canvas-bg" aria-hidden="true"><div class="canvas-frame"></div></div>{topbar()}
   <main class="stage">
     <section class="player">
@@ -202,8 +203,8 @@ def screen_wave():
 
 def screen_glass():
     return f"""
-<div class="window s-glass">
-  <div class="glass-bg" aria-hidden="true"></div>{topbar('glass-bar')}
+<div class="window s-glass pal-blue">
+  <div class="glass-bg" aria-hidden="true"><div class="bg-art art-a"></div><div class="bg-art two art-b"></div></div>{topbar('glass-bar')}
   <main class="stage">
     <section class="player">
       <div class="glass card-frame">
@@ -221,7 +222,7 @@ def screen_glass():
 
 def screen_vinyl():
     return f"""
-<div class="window s-vinyl">{topbar()}
+<div class="window s-vinyl pal-pink">{topbar()}
   <main class="stage">
     <section class="player">
       <div class="deck">
@@ -232,7 +233,7 @@ def screen_vinyl():
         </div>
         <svg class="tonearm" viewBox="0 0 160 260" aria-hidden="true">
           <circle cx="120" cy="34" r="26" fill="#1b2224" stroke="#2c3638" stroke-width="2"/>
-          <circle cx="120" cy="34" r="9" fill="#00CED1"/>
+          <circle cx="120" cy="34" r="9" style="fill: var(--accent)"/>
           <path d="M120 34 L132 150 L78 226" fill="none" stroke="#9aa6a8" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
           <rect x="58" y="214" width="34" height="20" rx="4" transform="rotate(-36 75 224)" fill="#c9d3d4"/>
           <rect x="102" y="2" width="36" height="14" rx="4" fill="#2c3638"/>
@@ -270,7 +271,7 @@ def screen_settings():
     navh = "".join(
         f'<a class="nav-item {"active" if n=="Themes" else ""}">{ic(i)}<span>{n}</span></a>' for i, n in nav)
     return f"""
-<div class="window s-settings">
+<div class="window s-settings pal-teal">
   <aside class="side-nav">
     <div class="side-head">{btn('back','Back to player')}<span>Settings</span></div>
     <nav>{navh}</nav>
@@ -295,12 +296,12 @@ def screen_settings():
 
 
 SCREENS = [
-    ("01", "Login", "First launch, Spotify sign-in", screen_login),
-    ("02", "Flow theme", "Main player with album carousel", screen_flow),
-    ("03", "Wave theme", "Blurred Canvas video and visualizer", screen_wave),
-    ("04", "Glass theme", "Frosted glass panels", screen_glass),
-    ("05", "Vinyl spin mode", "33⅓ RPM turntable view", screen_vinyl),
-    ("06", "Settings", "Themes tab and theme picker", screen_settings),
+    ("01", "Login", "First launch, Spotify sign-in", screen_login, "teal", "Default", "#00CED1"),
+    ("02", "Flow theme", "Main player with album carousel", screen_flow, "purple", "From album art", "#A970FF"),
+    ("03", "Wave theme", "Blurred Canvas video and visualizer", screen_wave, "orange", "From album art", "#FF8A3D"),
+    ("04", "Glass theme", "Frosted glass panels", screen_glass, "blue", "From album art", "#3B9CFF"),
+    ("05", "Vinyl spin mode", "33⅓ RPM turntable view", screen_vinyl, "pink", "From album art", "#FF4FB0"),
+    ("06", "Settings", "Themes tab and theme picker", screen_settings, "teal", "Default", "#00CED1"),
 ]
 
 # ---------------------------------------------------------------- page
@@ -311,14 +312,15 @@ CSS = (HERE / "sheet.css").read_text()
 def page_body():
     cells = "".join(
         f"""
-    <figure class="cell">
-      <figcaption><span class="num">{n}</span><span class="name">{t}</span><span class="desc">{d}</span></figcaption>
+    <figure class="cell pal-{pal}">
+      <figcaption><span class="num">{n}</span><span class="name">{t}</span><span class="desc">{d}</span>
+        <span class="swatch"><i></i>{src} accent <b>{hx}</b></span></figcaption>
       {fn()}
-    </figure>""" for n, t, d, fn in SCREENS)
+    </figure>""" for n, t, d, fn, pal, src, hx in SCREENS)
     return f"""<title>Ember Design Sheet</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Arabic:wght@500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <style>
 {CSS}
 </style>
@@ -327,9 +329,11 @@ def page_body():
     <header class="sheet-head">
       <img src="{LOGO_SM}" alt="">
       <div>
-        <h1>Ember <span lang="ar" dir="rtl">جمر</span></h1>
-        <p>Desktop Spotify client · 1280×800 · accent #00CED1 on #0a0a0a · Inter</p>
+        <h1>Ember</h1>
+        <p>Desktop Spotify client · 1280×800 · #0a0a0a background · Inter · default accent #00CED1</p>
       </div>
+      <div class="how">The accent follows the album art: 4 dominant colors by k-means, most vibrant wins
+        <span><i style="background:#00CED1"></i><i style="background:#A970FF"></i><i style="background:#FF8A3D"></i><i style="background:#3B9CFF"></i><i style="background:#FF4FB0"></i></span></div>
     </header>
     <div class="grid">{cells}
     </div>
