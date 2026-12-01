@@ -26,3 +26,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: Built-in librespot player still compiles
+        run: cargo clippy --all-targets --locked --features librespot-backend -- -D warnings

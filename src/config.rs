@@ -1,8 +1,9 @@
 //! Application configuration.
 //!
 //! Ember needs no config file: everything has a sensible default. The only
-//! optional knob in Phase 1 is a custom Spotify client ID, read from the
-//! `EMBER_SPOTIFY_CLIENT_ID` environment variable.
+//! optional knob is a custom Spotify client ID. It can be entered on the
+//! sign-in screen (saved to `client_id` in the data folder) or set with the
+//! `EMBER_SPOTIFY_CLIENT_ID` environment variable, which wins.
 
 use std::path::PathBuf;
 
@@ -67,6 +68,16 @@ impl AppPaths {
         self.cache_dir.join("audio")
     }
 
+    /// Saved Web API tokens.
+    pub fn token_file(&self) -> PathBuf {
+        self.data_dir.join("token.json")
+    }
+
+    /// Client ID entered in the app.
+    pub fn client_id_file(&self) -> PathBuf {
+        self.data_dir.join("client_id")
+    }
+
     pub fn credentials_file(&self) -> PathBuf {
         // librespot's cache writes `credentials.json` inside the data dir.
         self.data_dir.join("credentials.json")
@@ -85,7 +96,12 @@ pub struct AppConfig {
 impl AppConfig {
     /// Build the configuration from the environment and platform defaults.
     pub fn load() -> Self {
-        Self::from_lookup(|key| std::env::var(key).ok(), AppPaths::resolve())
+        let paths = AppPaths::resolve();
+        let saved = std::fs::read_to_string(paths.client_id_file()).ok();
+        Self::from_lookup(
+            |key| std::env::var(key).ok().or_else(|| saved.clone()),
+            paths,
+        )
     }
 
     /// Build the configuration from any key lookup. Used by `load` and by tests.

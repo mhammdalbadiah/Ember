@@ -1,23 +1,26 @@
-//! The playback engine: Spotify session, Spotify Connect and audio output.
+//! The playback engine.
 //!
 //! The engine runs on its own Tokio runtime in a background thread. The UI
 //! talks to it only through [`EngineHandle::send`] (non-blocking) and receives
-//! [`Event`]s as a stream, so network, decoding and audio work can never
-//! freeze the window.
+//! [`Event`]s as a stream, so network and audio work can never freeze the
+//! window.
+//!
+//! Backends share this Command/Event API:
+//! - [`web`] (default): Ember controls the official Spotify app through the
+//!   Spotify Web API. The Spotify app produces the sound.
+//! - `librespot` (feature `librespot-backend`, opt-in with
+//!   `EMBER_BACKEND=librespot`): Ember plays audio itself.
 
-mod connection;
-mod convert;
-mod error;
-mod runner;
+#[cfg(feature = "librespot-backend")]
+pub mod librespot;
 pub mod volume;
+pub mod web;
 
 use std::thread;
 
 use tokio::sync::mpsc;
 
 use crate::{config::AppConfig, spotify::SpotifyLink};
-
-pub use error::ConnectFailure;
 
 /// Requests from the UI.
 #[derive(Debug, Clone)]
@@ -34,6 +37,11 @@ pub enum Command {
     SetVolume(u16),
     PlayLikedSongs,
     PlayLink(SpotifyLink),
+    /// Move playback to another Spotify device.
+    TransferTo(String),
+    /// Use a different Spotify client ID for the next sign-in. Empty means
+    /// the default.
+    SetClientId(String),
     /// Stop playback and disconnect cleanly before the app exits.
     Shutdown,
 }
@@ -43,6 +51,12 @@ pub enum Command {
 pub enum Event {
     Connection(ConnectionState),
     Playback(PlaybackUpdate),
+    /// Spotify devices that can play, with the active one flagged.
+    Devices(Vec<DeviceInfo>),
+    /// The client ID now in use, and whether it is the user's own.
+    ClientId {
+        custom: bool,
+    },
     Notice(String),
     /// The engine has shut down; the app can exit.
     Stopped,
@@ -101,6 +115,21 @@ impl TrackInfo {
     }
 }
 
+/// A Spotify Connect device (the Spotify app, a phone, a speaker).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub is_active: bool,
+}
+
+impl std::fmt::Display for DeviceInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 /// Cheap, cloneable handle the UI uses to control the engine.
 #[derive(Debug, Clone)]
 pub struct EngineHandle {
@@ -141,7 +170,7 @@ pub fn spawn(config: AppConfig) -> (EngineHandle, mpsc::UnboundedReceiver<Event>
                     return;
                 }
             };
-            runtime.block_on(runner::Engine::new(config, cmd_rx, thread_events).run());
+            runtime.block_on(run_backend(config, cmd_rx, thread_events));
             // Don't wait on stray librespot tasks when quitting.
             runtime.shutdown_timeout(std::time::Duration::from_millis(500));
         });
@@ -154,4 +183,18 @@ pub fn spawn(config: AppConfig) -> (EngineHandle, mpsc::UnboundedReceiver<Event>
     }
 
     (EngineHandle { commands: cmd_tx }, event_rx)
+}
+
+async fn run_backend(
+    config: AppConfig,
+    commands: mpsc::UnboundedReceiver<Command>,
+    events: mpsc::UnboundedSender<Event>,
+) {
+    #[cfg(feature = "librespot-backend")]
+    if std::env::var("EMBER_BACKEND").is_ok_and(|b| b.eq_ignore_ascii_case("librespot")) {
+        log::info!("using the built-in librespot player");
+        return librespot::Engine::new(config, commands, events).run().await;
+    }
+    log::info!("controlling the Spotify app through the Web API");
+    web::Engine::new(config, commands, events).run().await
 }

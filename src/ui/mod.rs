@@ -19,7 +19,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     config::AppConfig,
-    engine::{self, Command, ConnectionState, EngineHandle, Event, volume},
+    engine::{self, Command, ConnectionState, DeviceInfo, EngineHandle, Event, volume},
     spotify::SpotifyLink,
 };
 
@@ -48,6 +48,11 @@ pub enum Message {
     LinkChanged(String),
     PlayLink,
     PlayLikedSongs,
+    DeviceSelected(DeviceInfo),
+    ToggleClientIdForm,
+    ClientIdChanged(String),
+    SaveClientId,
+    UseDefaultClientId,
     DismissNotice,
     CloseRequested,
     Quit,
@@ -63,6 +68,9 @@ pub struct App {
     closing: bool,
     logo: image::Handle,
     custom_client_id: bool,
+    devices: Vec<DeviceInfo>,
+    client_id_form: bool,
+    client_id_input: String,
 }
 
 impl App {
@@ -80,6 +88,9 @@ impl App {
             // Created once: a handle made inside `view` would be decoded every frame.
             logo: image::Handle::from_bytes(LOGO_PNG),
             custom_client_id,
+            devices: Vec::new(),
+            client_id_form: false,
+            client_id_input: String::new(),
         };
         let events = Task::run(UnboundedReceiverStream::new(events), Message::Engine)
             .chain(Task::done(Message::EngineGone));
@@ -152,6 +163,23 @@ impl App {
                 self.playback.status = PlayStatus::Loading;
                 self.send_if_connected(Command::PlayLikedSongs);
             }
+            Message::DeviceSelected(device) => {
+                if !device.is_active {
+                    self.send_if_connected(Command::TransferTo(device.id));
+                }
+            }
+            Message::ToggleClientIdForm => self.client_id_form = !self.client_id_form,
+            Message::ClientIdChanged(id) => self.client_id_input = id,
+            Message::SaveClientId => {
+                self.engine
+                    .send(Command::SetClientId(self.client_id_input.trim().to_owned()));
+                self.client_id_form = false;
+            }
+            Message::UseDefaultClientId => {
+                self.engine.send(Command::SetClientId(String::new()));
+                self.client_id_input.clear();
+                self.client_id_form = false;
+            }
             Message::DismissNotice => self.notice = None,
             Message::CloseRequested => {
                 if self.closing {
@@ -178,6 +206,8 @@ impl App {
                 self.connection = state;
             }
             Event::Playback(update) => self.playback.apply(update),
+            Event::Devices(devices) => self.devices = devices,
+            Event::ClientId { custom } => self.custom_client_id = custom,
             Event::Notice(text) => self.notice = Some(text),
             Event::Stopped => {
                 if self.closing {

@@ -1,12 +1,25 @@
 # Ember
 
 A fast, friendly desktop Spotify client written in Rust, with an
-[Iced](https://iced.rs) interface and [librespot](https://github.com/librespot-org/librespot)
-for playback.
+[Iced](https://iced.rs) interface.
 
 **Status: Phase 1.** Sign in with Spotify, play music, and control it
-(play/pause, previous/next, volume). The window is intentionally plain;
-album art, themes and lyrics arrive in later phases.
+(play/pause, previous/next, volume, choose the device). The window is
+intentionally plain; album art, themes and lyrics arrive in later phases.
+
+### How Ember plays music
+
+Ember is the player window; the **official Spotify app produces the sound**.
+Ember controls it through the Spotify Web API, the same way Spotify Connect
+works between your phone and a speaker. If the Spotify app isn't running when
+you press Play, Ember opens it for you. You can keep Spotify minimised, or play
+on your phone or a speaker instead with the device picker.
+
+Why not play audio inside Ember? Since late 2025 Spotify refuses to send the
+decryption keys librespot needs to many accounts (in the log you see
+`error audio key 0 1`, [librespot #1649](https://github.com/librespot-org/librespot/issues/1649)),
+so built-in playback only works for some older accounts. The librespot player
+is still in the code, off by default; see [Built-in player](#built-in-player-optional).
 
 | Phase | Scope | State |
 |---|---|---|
@@ -19,9 +32,13 @@ album art, themes and lyrics arrive in later phases.
 
 ## Requirements
 
-- **Spotify Premium.** librespot can only stream with a Premium account.
-- **No developer account needed.** Ember works out of the box. A custom
-  client ID is optional, see [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
+- **Spotify Premium.** Spotify only allows playback control for Premium accounts.
+- **The Spotify app** on this computer (or on any device signed in to your account).
+  - macOS: <https://www.spotify.com/download/>
+  - Fedora: `flatpak install flathub com.spotify.Client`
+- **Recommended: your own Spotify client ID.** Ember works without one, but
+  then it shares a client ID with other apps and Spotify may slow it down.
+  It takes two minutes, see [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
 
 ## Run it (Phase 1)
 
@@ -39,7 +56,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 **Fedora**
 
 ```sh
-sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel libxkbcommon-x11
+sudo dnf install gcc pkgconf-pkg-config libxkbcommon-x11
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
@@ -59,11 +76,15 @@ minutes. Later starts are instant. The finished app is also at
 
 ### 3. Listen
 
-1. Click **Sign in with Spotify**. Your browser opens on Spotify's page.
-2. Approve Ember. The browser says you're signed in; switch back to Ember.
-3. Press **Play** (or the space bar) to start your Liked Songs, paste a
-   Spotify link to a song, album, playlist or artist, or pick **Ember** as the
-   device in the Spotify app on your phone.
+1. Optional but recommended: click **Use my own client ID** and paste yours
+   (see [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md)).
+2. Click **Sign in with Spotify**. Your browser opens on Spotify's page.
+3. Approve Ember. The browser says you're signed in; switch back to Ember.
+4. Press **Play** (or the space bar) to resume what you last played, or
+   **Liked Songs** to start those. It plays in the Spotify app, which Ember
+   opens if needed. Paste a Spotify link to play a song, album, playlist or
+   artist. Use **Playing on**
+   to move playback to another device.
 
 You stay signed in between launches. **Sign out** forgets the saved login.
 
@@ -85,8 +106,9 @@ Run with `RUST_LOG=ember=debug,librespot=debug cargo run --release` for more det
 | Message | What to do |
 |---|---|
 | Port 5588 is in use | Another app is using the sign-in port. Close it and sign in again. |
-| Needs Spotify Premium | librespot only streams for Premium accounts. |
-| No speakers or headphones | Connect an output device, then press **Retry**. |
+| Needs Spotify Premium | Spotify only allows playback control for Premium accounts. |
+| Couldn't find the Spotify app | Install or open Spotify (and sign in to it), then press Play again. |
+| Spotify asked Ember to slow down | The shared client ID is busy. Add your own client ID. |
 | Can't reach Spotify | Check your connection. Ember reconnects automatically. |
 
 ## Project layout
@@ -101,19 +123,21 @@ src/
     pkce.rs          verifier/challenge (RFC 7636)
     oauth.rs         consent URL, local redirect listener, token exchange
     error.rs         sign-in errors with friendly messages
-  engine/            background playback engine (own Tokio runtime/thread)
-    mod.rs           Command/Event API between UI and engine
-    runner.rs        event loop: sign-in, connect, reconnect, playback commands
-    connection.rs    librespot session + player + Spotify Connect device
-    convert.rs       librespot events/metadata -> Ember types
-    error.rs         classify connection failures (offline, premium, ...)
+  engine/            background engine (own Tokio runtime/thread)
+    mod.rs           Command/Event API between UI and engine; picks a backend
     volume.rs        volume <-> percent
+    web/             default backend: control the Spotify app via the Web API
+      runner.rs      event loop: sign-in, polling, device choice, commands
+      api.rs         typed Web API client, token refresh, error mapping
+      model.rs       response types, device choice
+      token.rs       saved tokens (token.json) and refresh timing
+    librespot/       optional built-in player (feature `librespot-backend`)
   spotify/link.rs    parse Spotify links and URIs
   ui/                Iced app
     mod.rs           App state, messages, update, subscriptions
     state.rs         playback state reducer (optimistic play/pause)
     view.rs          Phase 1 layout
-tests/               engine sign-in flow end to end (no network)
+tests/               sign-in flow end to end; Web API client against a fake server
 assets/              logos (used for the window icon)
 mockups/             design reference for later phases
 ```
@@ -123,8 +147,19 @@ mockups/             design reference for later phases
 The UI thread never does network, audio or disk work. The engine runs on its
 own Tokio runtime in a background thread. The UI sends it commands over a
 non-blocking channel and receives events as a stream, so `update` and `view`
-only touch in-memory state. Play/pause flips on the same frame you press it
-and is reconciled when Spotify confirms.
+only touch in-memory state. Every Web API request runs in its own task, so a
+slow request never delays the next button press. Play/pause and volume change
+on the same frame you press them and are reconciled when Spotify confirms;
+player state is polled every second while playing.
+
+## Built-in player (optional)
+
+To try playing audio inside Ember with librespot (works only for accounts
+Spotify still serves keys to; needs `alsa-lib-devel` on Fedora):
+
+```sh
+EMBER_BACKEND=librespot cargo run --release --features librespot-backend
+```
 
 ## Development
 
@@ -134,5 +169,4 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-Dependencies are always built optimised (see `Cargo.toml`), so `cargo run`
-without `--release` plays without stutter too.
+Dependencies are always built optimised (see `Cargo.toml`).

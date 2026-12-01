@@ -3,7 +3,8 @@
 use iced::{
     Alignment, Element, Length,
     widget::{
-        button, center, column, container, image, row, rule, slider, space, text, text_input,
+        button, center, column, container, image, pick_list, row, rule, slider, space, text,
+        text_input,
     },
 };
 
@@ -87,10 +88,59 @@ impl App {
         if let Some(message) = message {
             content = content.push(text(message.to_owned()).size(14).style(text::danger));
         }
-        if self.custom_client_id {
-            content = content.push(text("Using your own Spotify client ID.").size(12));
-        }
+        content = content.push(self.client_id_section());
         center(content).into()
+    }
+
+    fn client_id_section(&self) -> Element<'_, Message> {
+        let status = if self.custom_client_id {
+            "Using your own Spotify client ID."
+        } else {
+            "Using Ember's shared client ID."
+        };
+        let toggle = button(
+            text(if self.client_id_form {
+                "Hide"
+            } else {
+                "Use my own client ID"
+            })
+            .size(13),
+        )
+        .style(button::text)
+        .on_press(Message::ToggleClientIdForm);
+        let mut section = column![
+            row![text(status).size(12), toggle]
+                .spacing(8)
+                .align_y(Alignment::Center)
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center)
+        .max_width(460);
+        if self.client_id_form {
+            section = section.push(
+                text(
+                    "Recommended: Spotify limits how often the shared ID can be used. Create a \
+                     free app at developer.spotify.com/dashboard with the redirect URI \
+                     http://127.0.0.1:5588/login, then paste its Client ID here.",
+                )
+                .size(12),
+            );
+            section = section.push(
+                row![
+                    text_input("32-character Client ID", &self.client_id_input)
+                        .on_input(Message::ClientIdChanged)
+                        .on_submit(Message::SaveClientId)
+                        .padding(6),
+                    button("Save").on_press(Message::SaveClientId),
+                    button("Use default")
+                        .style(button::secondary)
+                        .on_press(Message::UseDefaultClientId),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        section.into()
     }
 
     fn waiting_view(&self, browser_opened: bool) -> Element<'_, Message> {
@@ -196,6 +246,28 @@ impl App {
             link_box = link_box.push(text(error.clone()).size(13).style(text::danger));
         }
 
+        let active = self.devices.iter().find(|d| d.is_active).cloned();
+        let device_row: Element<'_, Message> = if self.devices.is_empty() {
+            text("No Spotify app found yet. Press Play and Ember will open it.")
+                .size(13)
+                .into()
+        } else {
+            row![
+                text(if active.is_some() {
+                    "Playing on"
+                } else {
+                    "Play on"
+                })
+                .size(13),
+                pick_list(self.devices.clone(), active, Message::DeviceSelected)
+                    .placeholder("Choose a device")
+                    .text_size(13),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
         let footer = row![
             text(format!("Signed in as {username}")).size(13),
             space().width(Length::Fill),
@@ -212,6 +284,7 @@ impl App {
                     .align_x(Alignment::Center)
             ),
             link_box,
+            device_row,
             rule::horizontal(1),
             footer,
         ]
