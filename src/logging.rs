@@ -1,8 +1,7 @@
-//! File logging, so problems can be diagnosed without a terminal.
+//! File logging. The terminal belongs to the player, so logs never go there.
 
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -26,26 +25,17 @@ pub fn init(log_dir: &Path) -> Option<PathBuf> {
 
     let logged_to = match file {
         Ok(file) => {
-            builder.target(env_logger::Target::Pipe(Box::new(Tee(file))));
+            builder.target(env_logger::Target::Pipe(Box::new(file)));
             Some(path)
         }
-        Err(_) => None, // stderr only
+        Err(_) => {
+            // No log file: drop logs rather than draw over the player.
+            builder.target(env_logger::Target::Pipe(Box::new(std::io::sink())));
+            None
+        }
     };
     let _ = builder.try_init();
     logged_to
-}
-
-/// Write to the log file and, for `cargo run`, to stderr too.
-struct Tee(fs::File);
-
-impl Write for Tee {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let _ = std::io::stderr().write_all(buf);
-        self.0.write(buf)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
-    }
 }
 
 /// Record panics in the log before the default handler runs.

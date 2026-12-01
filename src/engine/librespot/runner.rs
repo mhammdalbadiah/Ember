@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// If playback hasn't started this long after a play request, tell the user.
-const LOAD_WATCHDOG: Duration = Duration::from_secs(12);
+const LOAD_WATCHDOG: Duration = Duration::from_secs(10);
 /// When to check whether the account is Premium after connecting.
 const PREMIUM_CHECK_DELAYS: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(10)];
 /// A connection that stayed up this long resets the reconnect backoff.
@@ -142,8 +142,7 @@ impl Engine {
                 }
                 _ = sleep_opt(self.load_deadline) => {
                     self.load_deadline = None;
-                    self.notice("Spotify didn't start playing. If your Liked Songs are empty, \
-                                 try pasting a playlist link instead.");
+                    self.on_playback_stalled();
                 }
                 _ = sleep_opt(self.premium_check_at) => {
                     self.premium_check_at = None;
@@ -197,6 +196,16 @@ impl Engine {
             Command::SetVolume(volume) => self.with_spirc(|s| s.set_volume(volume)),
             Command::PlayLikedSongs => self.play_liked_songs(),
             Command::PlayLink(link) => self.play_link(&link),
+            Command::TransferTo(_)
+            | Command::SetClientId(_)
+            | Command::Seek(_)
+            | Command::SetShuffle(_)
+            | Command::SetRepeat(_)
+            | Command::PlayUri(_)
+            | Command::AddToQueue(_)
+            | Command::Search(_)
+            | Command::LoadPlaylists
+            | Command::LoadQueue => self.notice("That isn't available with the built-in player."),
             Command::Shutdown => unreachable!("handled in run"),
         }
     }
@@ -272,7 +281,7 @@ impl Engine {
                 url,
                 opened,
             });
-            let result = pending.finish(&http).await;
+            let result = pending.finish(&http).await.map(|grant| grant.access_token);
             let _ = tx.send(Internal::SignInDone { attempt, result });
         }));
     }
@@ -426,14 +435,24 @@ impl Engine {
             Activity::Player(event) => match map_player_event(event) {
                 Mapped::Update(update) => {
                     match &update {
-                        PlaybackUpdate::Track(_)
-                        | PlaybackUpdate::Playing
-                        | PlaybackUpdate::Paused => {
+                        // A track being announced doesn't mean it plays: only
+                        // Playing/Paused/Stopped end the wait.
+                        PlaybackUpdate::Track(_) => self.has_track = true,
+                        PlaybackUpdate::Playing | PlaybackUpdate::Paused => {
                             self.has_track = true;
                             self.load_deadline = None;
                         }
-                        PlaybackUpdate::Stopped => self.has_track = false,
-                        PlaybackUpdate::Loading | PlaybackUpdate::Volume(_) => {}
+                        PlaybackUpdate::Stopped => {
+                            self.has_track = false;
+                            self.load_deadline = None;
+                        }
+                        PlaybackUpdate::Loading => {
+                            self.load_deadline
+                                .get_or_insert(Instant::now() + LOAD_WATCHDOG);
+                        }
+                        PlaybackUpdate::Volume(_)
+                        | PlaybackUpdate::Position(_)
+                        | PlaybackUpdate::Modes { .. } => {}
                     }
                     self.emit(Event::Playback(update));
                 }
@@ -457,6 +476,25 @@ impl Engine {
                     self.emit_state(ConnectionState::SignedOut { message: None });
                 }
             }
+        }
+    }
+
+    /// Playback was requested but audio never started.
+    fn on_playback_stalled(&mut self) {
+        if self.has_track {
+            // Tracks load but never play. The usual cause is Spotify refusing
+            // the audio decryption key (librespot logs "audio key error").
+            log::warn!("playback stalled: a track loaded but audio never started");
+            self.emit(Event::Playback(PlaybackUpdate::Paused));
+            self.notice(
+                "Spotify isn't sending playable audio to Ember. Some accounts are blocked \
+                 from third-party players (look for \"audio key\" in the log).",
+            );
+        } else {
+            self.notice(
+                "Spotify didn't start playing. If your Liked Songs are empty, \
+                 try pasting a playlist link instead.",
+            );
         }
     }
 

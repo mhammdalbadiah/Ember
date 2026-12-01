@@ -1,0 +1,154 @@
+//! The colour theme, derived from one accent colour.
+//!
+//! The accent follows the album art and glides to the new colour when the
+//! track changes.
+
+use std::time::{Duration, Instant};
+
+use ratatui::style::{Color, Modifier, Style};
+
+use super::color::Rgb;
+
+/// Ember's teal, used until a cover gives a better colour.
+pub const DEFAULT_ACCENT: Rgb = Rgb::hex(0x00CED1);
+const BASE_BG: Rgb = Rgb::hex(0x0E0F12);
+const TEXT: Rgb = Rgb::hex(0xECEEF2);
+const ERROR: Rgb = Rgb::hex(0xFF6B6B);
+const WARNING: Rgb = Rgb::hex(0xFFC857);
+const FADE: Duration = Duration::from_millis(700);
+
+/// Every colour the view uses.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    pub accent: Rgb,
+    /// Painted behind everything, unless the terminal background is kept.
+    pub bg: Option<Rgb>,
+    /// Background of pop-ups.
+    pub surface: Rgb,
+    pub text: Rgb,
+    /// Secondary text (artist, album).
+    pub subtle: Rgb,
+    /// Hints and inactive things.
+    pub muted: Rgb,
+    pub border: Rgb,
+    pub error: Rgb,
+    pub warning: Rgb,
+}
+
+impl Theme {
+    pub fn new(accent: Rgb, paint_background: bool) -> Self {
+        let bg = BASE_BG.mix(accent, 0.07);
+        Self {
+            accent,
+            bg: paint_background.then_some(bg),
+            surface: BASE_BG.mix(accent, 0.13),
+            text: TEXT,
+            subtle: TEXT.mix(bg, 0.35),
+            muted: TEXT.mix(bg, 0.6),
+            border: accent.mix(bg, 0.65),
+            error: ERROR,
+            warning: WARNING,
+        }
+    }
+
+    /// The colour text fades towards.
+    pub fn base(&self) -> Rgb {
+        self.bg.unwrap_or(BASE_BG)
+    }
+
+    pub fn fg(&self, c: Rgb) -> Style {
+        Style::new().fg(c.into())
+    }
+
+    pub fn accent_style(&self) -> Style {
+        self.fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn background(&self) -> Style {
+        match self.bg {
+            Some(bg) => Style::new().bg(bg.into()).fg(self.text.into()),
+            None => Style::new().fg(self.text.into()),
+        }
+    }
+
+    pub fn surface_style(&self) -> Style {
+        Style::new().bg(self.surface.into()).fg(self.text.into())
+    }
+
+    /// `text` faded by `t` (0 = full, 1 = invisible).
+    pub fn faded(&self, t: f32) -> Color {
+        self.text.mix(self.base(), t).into()
+    }
+}
+
+/// An accent colour that eases from one value to the next.
+#[derive(Debug, Clone, Copy)]
+pub struct AccentFade {
+    from: Rgb,
+    to: Rgb,
+    /// `None` until the first change.
+    started: Option<Instant>,
+}
+
+impl AccentFade {
+    pub fn new(colour: Rgb) -> Self {
+        Self {
+            from: colour,
+            to: colour,
+            started: None,
+        }
+    }
+
+    pub fn set(&mut self, target: Rgb, now: Instant) {
+        if target != self.to {
+            self.from = self.current(now);
+            self.to = target;
+            self.started = Some(now);
+        }
+    }
+
+    pub fn current(&self, now: Instant) -> Rgb {
+        let Some(started) = self.started else {
+            return self.to;
+        };
+        let t = now.saturating_duration_since(started).as_secs_f32() / FADE.as_secs_f32();
+        if t >= 1.0 {
+            return self.to;
+        }
+        // Ease out cubic.
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.from.mix(self.to, eased)
+    }
+
+    pub fn is_animating(&self, now: Instant) -> bool {
+        self.started
+            .is_some_and(|s| now.saturating_duration_since(s) < FADE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fade_reaches_target() {
+        let start = Instant::now();
+        let mut fade = AccentFade::new(DEFAULT_ACCENT);
+        assert!(!fade.is_animating(start));
+        let red = Rgb(255, 0, 0);
+        fade.set(red, start);
+        assert!(fade.is_animating(start));
+        assert_eq!(fade.current(start), DEFAULT_ACCENT);
+        assert_eq!(fade.current(start + FADE), red);
+        let mid = fade.current(start + FADE / 2);
+        assert_ne!(mid, red);
+        assert_ne!(mid, DEFAULT_ACCENT);
+    }
+
+    #[test]
+    fn text_contrasts_with_background() {
+        let theme = Theme::new(DEFAULT_ACCENT, true);
+        assert!(theme.text.luminance() - theme.base().luminance() > 0.6);
+        assert!(theme.subtle.luminance() > theme.muted.luminance());
+    }
+}

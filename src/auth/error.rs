@@ -31,7 +31,7 @@ impl AuthError {
                 "Ember couldn't start its sign-in helper because port {port} is in use. \
                  Close any other app using it, then try again."
             ),
-            Self::TimedOut => "Sign-in timed out. Press Sign in to try again.".into(),
+            Self::TimedOut => "Sign-in timed out. Please try again.".into(),
             Self::Denied(reason) if reason == "access_denied" => {
                 "Sign-in was cancelled in the browser.".into()
             }

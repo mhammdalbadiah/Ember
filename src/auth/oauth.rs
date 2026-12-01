@@ -14,7 +14,7 @@ use url::Url;
 use super::{AuthError, Pkce, random_state};
 
 const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
-const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+pub const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const CALLBACK_PATH: &str = "/login";
 
 /// How long Ember waits for the user to approve in the browser.
@@ -105,8 +105,8 @@ impl PendingSignIn {
         &self.url
     }
 
-    /// Wait for the browser redirect, then exchange the code for an access token.
-    pub async fn finish(self, http: &reqwest::Client) -> Result<String, AuthError> {
+    /// Wait for the browser redirect, then exchange the code for tokens.
+    pub async fn finish(self, http: &reqwest::Client) -> Result<TokenGrant, AuthError> {
         let code = timeout(SIGN_IN_TIMEOUT, wait_for_code(&self.listener, &self.state))
             .await
             .map_err(|_| AuthError::TimedOut)??;
@@ -229,26 +229,52 @@ pub fn parse_callback(target: &str, expected_state: &str) -> Option<Result<Strin
     Some(code.filter(|c| !c.is_empty()).ok_or(AuthError::MissingCode))
 }
 
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: String,
+/// Tokens returned by Spotify's token endpoint.
+#[derive(Clone, Deserialize)]
+pub struct TokenGrant {
+    pub access_token: String,
+    /// Present on sign-in; a refresh may or may not rotate it.
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    /// Lifetime of the access token in seconds.
+    #[serde(default = "default_expires_in")]
+    pub expires_in: u64,
 }
 
-async fn exchange_code(
+impl std::fmt::Debug for TokenGrant {
+    // Never write tokens to logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenGrant")
+            .field("expires_in", &self.expires_in)
+            .finish_non_exhaustive()
+    }
+}
+
+fn default_expires_in() -> u64 {
+    3600
+}
+
+/// Swap a refresh token for a new access token (PKCE clients need no secret).
+pub async fn refresh_token(
     http: &reqwest::Client,
-    settings: &OAuthSettings,
-    pkce: &Pkce,
-    code: &str,
-) -> Result<String, AuthError> {
-    let redirect_uri = settings.redirect_uri();
+    token_url: &str,
+    client_id: &str,
+    refresh_token: &str,
+) -> Result<TokenGrant, AuthError> {
     let form = [
-        ("grant_type", "authorization_code"),
-        ("code", code),
-        ("redirect_uri", redirect_uri.as_str()),
-        ("client_id", settings.client_id.as_str()),
-        ("code_verifier", pkce.verifier.as_str()),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+        ("client_id", client_id),
     ];
-    let response = http.post(TOKEN_URL).form(&form).send().await?;
+    post_token(http, token_url, &form).await
+}
+
+async fn post_token(
+    http: &reqwest::Client,
+    token_url: &str,
+    form: &[(&str, &str)],
+) -> Result<TokenGrant, AuthError> {
+    let response = http.post(token_url).form(form).send().await?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -257,8 +283,24 @@ async fn exchange_code(
             body: body.chars().take(300).collect(),
         });
     }
-    let token: TokenResponse = response.json().await?;
-    Ok(token.access_token)
+    Ok(response.json().await?)
+}
+
+async fn exchange_code(
+    http: &reqwest::Client,
+    settings: &OAuthSettings,
+    pkce: &Pkce,
+    code: &str,
+) -> Result<TokenGrant, AuthError> {
+    let redirect_uri = settings.redirect_uri();
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", redirect_uri.as_str()),
+        ("client_id", settings.client_id.as_str()),
+        ("code_verifier", pkce.verifier.as_str()),
+    ];
+    post_token(http, TOKEN_URL, &form).await
 }
 
 fn page_html(title: &str, message: &str) -> String {

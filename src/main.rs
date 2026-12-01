@@ -1,10 +1,10 @@
-// No console window on Windows release builds.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use std::process::ExitCode;
 
-use ember::{config::AppConfig, logging, ui};
+use ember::{cli, config::AppConfig, logging};
 
-fn main() -> iced::Result {
+fn main() -> ExitCode {
     let config = AppConfig::load();
+    // Logs go to a file only: writing to the terminal would garble the player.
     let log_file = logging::init(&config.paths.log_dir);
     logging::install_panic_hook();
     log::info!(
@@ -13,10 +13,10 @@ fn main() -> iced::Result {
         log_file
             .as_deref()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "stderr".into())
+            .unwrap_or_else(|| "none".into())
     );
     if config.uses_custom_client_id() {
-        log::info!("using custom Spotify client ID from environment");
+        log::info!("using a custom Spotify client ID");
     }
-    ui::run(config)
+    cli::main(config)
 }
