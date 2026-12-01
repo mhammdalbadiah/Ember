@@ -196,9 +196,16 @@ impl Engine {
             Command::SetVolume(volume) => self.with_spirc(|s| s.set_volume(volume)),
             Command::PlayLikedSongs => self.play_liked_songs(),
             Command::PlayLink(link) => self.play_link(&link),
-            Command::TransferTo(_) | Command::SetClientId(_) => {
-                self.notice("That isn't available with the built-in player.")
-            }
+            Command::TransferTo(_)
+            | Command::SetClientId(_)
+            | Command::Seek(_)
+            | Command::SetShuffle(_)
+            | Command::SetRepeat(_)
+            | Command::PlayUri(_)
+            | Command::AddToQueue(_)
+            | Command::Search(_)
+            | Command::LoadPlaylists
+            | Command::LoadQueue => self.notice("That isn't available with the built-in player."),
             Command::Shutdown => unreachable!("handled in run"),
         }
     }

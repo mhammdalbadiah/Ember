@@ -20,8 +20,10 @@ use super::{
 use crate::{
     auth::{AuthError, OAuthSettings, PendingSignIn, TokenGrant},
     config::{AppConfig, DEFAULT_CLIENT_ID, is_valid_client_id},
-    engine::{Command, ConnectionState, DeviceInfo, Event, PlaybackUpdate, volume},
-    spotify::SpotifyLink,
+    engine::{
+        CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, PlaybackUpdate,
+        Repeat, volume,
+    },
 };
 
 const POLL_PLAYING: Duration = Duration::from_millis(1000);
@@ -34,6 +36,8 @@ const CONFIRM_DELAY: Duration = Duration::from_millis(300);
 const OPTIMISTIC_HOLD: Duration = Duration::from_millis(1500);
 /// Send at most one volume request per this interval while dragging.
 const VOLUME_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Poll this long after a track should have ended, to pick up the next one.
+const TRACK_END_SLACK: Duration = Duration::from_millis(250);
 /// How long to wait for the Spotify app to appear after opening it.
 const DEVICE_WAIT: Duration = Duration::from_secs(20);
 
@@ -45,6 +49,10 @@ enum Action {
     Next,
     Previous,
     Volume(u8),
+    Seek(u32),
+    Shuffle(bool),
+    Repeat(Repeat),
+    Queue(String),
     Transfer(String),
 }
 
@@ -61,6 +69,10 @@ impl Action {
             Self::Next => api.next(device).await,
             Self::Previous => api.previous(device).await,
             Self::Volume(percent) => api.set_volume(*percent, device).await,
+            Self::Seek(ms) => api.seek(*ms, device).await,
+            Self::Shuffle(on) => api.set_shuffle(*on, device).await,
+            Self::Repeat(mode) => api.set_repeat(*mode, device).await,
+            Self::Queue(uri) => api.add_to_queue(uri, device).await,
             Self::Transfer(id) => api.transfer(id, true).await,
         }
     }
@@ -83,7 +95,7 @@ enum Internal {
     },
     Polled {
         session: u64,
-        result: Result<Option<PlayerState>, ApiError>,
+        result: Result<Option<Box<PlayerState>>, ApiError>,
     },
     Devices {
         session: u64,
@@ -92,6 +104,11 @@ enum Internal {
     ActionDone {
         session: u64,
         result: Result<(), ApiError>,
+    },
+    /// A search, playlist or queue lookup; the event goes straight to the UI.
+    Query {
+        session: u64,
+        result: Result<Event, ApiError>,
     },
 }
 
@@ -104,6 +121,8 @@ struct Snapshot {
     device_id: Option<String>,
     /// Whether the UI has the play state for the current track.
     status_sent: bool,
+    /// Shuffle and repeat, once known.
+    modes: Option<(bool, Repeat)>,
 }
 
 pub struct Engine {
@@ -135,6 +154,8 @@ pub struct Engine {
     /// The play state the user asked for, until the server catches up.
     optimistic_playing: Option<(bool, Instant)>,
     hold_volume_until: Option<Instant>,
+    hold_modes_until: Option<Instant>,
+    hold_position_until: Option<Instant>,
     pending_volume: Option<u8>,
     volume_send_at: Option<Instant>,
 }
@@ -176,6 +197,8 @@ impl Engine {
             devices: Vec::new(),
             optimistic_playing: None,
             hold_volume_until: None,
+            hold_modes_until: None,
+            hold_position_until: None,
             pending_volume: None,
             volume_send_at: None,
         }
@@ -265,7 +288,51 @@ impl Engine {
                     self.start_playing(PlayTarget::Context(uri));
                 }
             }
-            Command::PlayLink(link) => self.start_playing(play_target(&link)),
+            Command::PlayLink(link) => self.start_playing(play_target(&link.uri())),
+            Command::PlayUri(uri) => self.start_playing(play_target(&uri)),
+            Command::Seek(ms) => {
+                self.hold_position_until = Some(Instant::now() + OPTIMISTIC_HOLD);
+                self.perform(Action::Seek(ms));
+            }
+            Command::SetShuffle(on) => {
+                let repeat = self.snapshot.modes.map_or(Repeat::Off, |m| m.1);
+                self.set_modes(on, repeat);
+                self.perform(Action::Shuffle(on));
+            }
+            Command::SetRepeat(mode) => {
+                let shuffle = self.snapshot.modes.is_some_and(|m| m.0);
+                self.set_modes(shuffle, mode);
+                self.perform(Action::Repeat(mode));
+            }
+            Command::AddToQueue(uri) => {
+                self.notice("Added to queue.");
+                self.perform(Action::Queue(uri));
+            }
+            Command::Search(query) => self.query(move |api| async move {
+                let items = api.search(&query).await?.catalog_items();
+                Ok(Event::SearchResults { query, items })
+            }),
+            Command::LoadPlaylists => {
+                let liked = self.user.as_ref().map(|user| CatalogItem {
+                    kind: CatalogKind::Collection,
+                    uri: format!("spotify:user:{}:collection", user.id),
+                    name: "Liked Songs".into(),
+                    detail: "Your library".into(),
+                    duration_ms: None,
+                });
+                self.query(move |api| async move {
+                    let playlists = api.playlists().await?;
+                    let items = liked
+                        .into_iter()
+                        .chain(playlists.iter().map(|p| p.catalog_item()))
+                        .collect();
+                    Ok(Event::Playlists(items))
+                });
+            }
+            Command::LoadQueue => self.query(|api| async move {
+                let queue = api.queue().await?;
+                Ok(Event::Queue(queue.iter().map(|i| i.track_info()).collect()))
+            }),
             Command::TransferTo(id) => {
                 self.notice("Moving playback…");
                 self.perform(Action::Transfer(id));
@@ -291,6 +358,28 @@ impl Engine {
             }
             let _ = tx.send(Internal::ActionDone { session, result });
         });
+    }
+
+    /// Run a lookup in the background and pass its result to the UI.
+    fn query<F, Fut>(&mut self, lookup: F)
+    where
+        F: FnOnce(Api) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Event, ApiError>> + Send,
+    {
+        let Some(api) = self.api.clone() else { return };
+        let session = self.session;
+        let tx = self.internal_tx.clone();
+        tokio::spawn(async move {
+            let result = lookup(api).await;
+            let _ = tx.send(Internal::Query { session, result });
+        });
+    }
+
+    /// Show new shuffle/repeat modes now and keep them until the server agrees.
+    fn set_modes(&mut self, shuffle: bool, repeat: Repeat) {
+        self.snapshot.modes = Some((shuffle, repeat));
+        self.hold_modes_until = Some(Instant::now() + OPTIMISTIC_HOLD);
+        self.emit(Event::Playback(PlaybackUpdate::Modes { shuffle, repeat }));
     }
 
     fn flush_volume(&mut self) {
@@ -506,6 +595,17 @@ impl Engine {
                 Ok(()) => self.poll_soon(CONFIRM_DELAY),
                 Err(e) => self.on_action_failed(e).await,
             },
+            Internal::Query { session, result } if session == self.session => match result {
+                Ok(event) => self.emit(event),
+                Err(ApiError::SignInRequired) => {
+                    token::delete(&self.config.paths.token_file()).await;
+                    self.disconnect(Some(ApiError::SignInRequired.user_message()));
+                }
+                Err(e) => {
+                    log::warn!("lookup failed: {e}");
+                    self.notice(&e.user_message());
+                }
+            },
             _ => log::trace!("dropping result from an earlier session"),
         }
     }
@@ -547,6 +647,8 @@ impl Engine {
         // Undo the optimistic change: show what the server says.
         self.optimistic_playing = None;
         self.hold_volume_until = None;
+        self.hold_modes_until = None;
+        self.hold_position_until = None;
         self.emit_current_status();
         match error {
             ApiError::SignInRequired => {
@@ -583,7 +685,7 @@ impl Engine {
         let session = self.session;
         let tx = self.internal_tx.clone();
         tokio::spawn(async move {
-            let result = api.player().await;
+            let result = api.player().await.map(|s| s.map(Box::new));
             let _ = tx.send(Internal::Polled { session, result });
         });
     }
@@ -603,7 +705,8 @@ impl Engine {
         });
     }
 
-    async fn on_polled(&mut self, result: Result<Option<PlayerState>, ApiError>) {
+    async fn on_polled(&mut self, result: Result<Option<Box<PlayerState>>, ApiError>) {
+        let result = result.map(|s| s.map(|s| *s));
         match result {
             Ok(state) => {
                 if self.degraded {
@@ -619,12 +722,17 @@ impl Engine {
                         self.set_devices(devices);
                     }
                 }
+                let remaining = state.as_ref().and_then(remaining_ms);
                 self.apply_state(state);
-                let interval = if self.snapshot.is_playing {
+                let mut interval = if self.snapshot.is_playing {
                     POLL_PLAYING
                 } else {
                     POLL_IDLE
                 };
+                // Pick up the next track the moment this one ends.
+                if let Some(ms) = remaining.filter(|_| self.snapshot.is_playing) {
+                    interval = interval.min(Duration::from_millis(ms) + TRACK_END_SLACK);
+                }
                 if self.next_poll.is_none() {
                     self.next_poll = Some(Instant::now() + interval);
                 }
@@ -692,6 +800,23 @@ impl Engine {
             self.snapshot.is_playing = state.is_playing;
             self.snapshot.status_sent = true;
             self.emit_current_status();
+        }
+
+        if let Some(progress) = state.progress_ms
+            && state.item.is_some()
+            && !self.hold_position_until.is_some_and(|t| now < t)
+        {
+            let progress = u32::try_from(progress).unwrap_or(u32::MAX);
+            self.emit(Event::Playback(PlaybackUpdate::Position(progress)));
+        }
+
+        let modes = (state.shuffle_state, state.repeat());
+        if !self.hold_modes_until.is_some_and(|t| now < t) && self.snapshot.modes != Some(modes) {
+            self.snapshot.modes = Some(modes);
+            self.emit(Event::Playback(PlaybackUpdate::Modes {
+                shuffle: modes.0,
+                repeat: modes.1,
+            }));
         }
 
         let device = state.device.as_ref();
@@ -810,12 +935,20 @@ async fn find_or_open_device(
     Err(ApiError::NoDevice)
 }
 
-fn play_target(link: &SpotifyLink) -> PlayTarget {
-    if link.is_track() {
-        PlayTarget::Tracks(vec![link.uri()])
+/// Tracks and episodes play on their own; anything else is a context.
+fn play_target(uri: &str) -> PlayTarget {
+    if uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:") {
+        PlayTarget::Tracks(vec![uri.to_owned()])
     } else {
-        PlayTarget::Context(link.uri())
+        PlayTarget::Context(uri.to_owned())
     }
+}
+
+/// Milliseconds left in the current item, when Spotify said.
+fn remaining_ms(state: &PlayerState) -> Option<u64> {
+    let item = state.item.as_ref()?;
+    let progress = state.progress_ms?;
+    Some(u64::from(item.duration_ms).saturating_sub(progress))
 }
 
 /// Retry delays: 2s, 4s, 8s, 16s, then every 30s.
@@ -839,7 +972,6 @@ async fn sleep_opt(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spotify::SpotifyLink;
 
     #[test]
     fn backoff_grows_then_caps() {
@@ -849,15 +981,17 @@ mod tests {
 
     #[test]
     fn links_become_play_targets() {
-        let track = SpotifyLink::parse("spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap();
         assert_eq!(
-            play_target(&track),
+            play_target("spotify:track:4uLU6hMCjMI75M1A2tKUQC"),
             PlayTarget::Tracks(vec!["spotify:track:4uLU6hMCjMI75M1A2tKUQC".into()])
         );
-        let album = SpotifyLink::parse("spotify:album:4uLU6hMCjMI75M1A2tKUQC").unwrap();
         assert_eq!(
-            play_target(&album),
+            play_target("spotify:album:4uLU6hMCjMI75M1A2tKUQC"),
             PlayTarget::Context("spotify:album:4uLU6hMCjMI75M1A2tKUQC".into())
+        );
+        assert_eq!(
+            play_target("spotify:user:me:collection"),
+            PlayTarget::Context("spotify:user:me:collection".into())
         );
     }
 }

@@ -35,11 +35,11 @@ on macOS), readable only by you, and refreshes them automatically.
    copy the **Client ID** (32 characters). You don't need the client secret.
 4. While the app is in development mode, only users listed under
    **User Management** can sign in. Add the email of your Spotify account.
-5. In Ember, on the sign-in screen, click **Use my own client ID**, paste the
-   ID and press **Save**, then **Sign in with Spotify**.
+5. In Ember, on the sign-in screen, press `i`, paste the ID and press
+   `enter`, then press `enter` again to sign in.
 
-Ember remembers the ID (file `client_id` in the data folder). **Use default**
-switches back. Changing the ID signs you out, because a sign-in belongs to the
+Ember remembers the ID (file `client_id` in the data folder). Saving an empty
+ID switches back to the default. Changing the ID signs you out, because a sign-in belongs to the
 client ID it was made with.
 
 You can also set it with an environment variable, which takes priority:

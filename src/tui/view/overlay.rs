@@ -1,0 +1,366 @@
+//! Pop-ups: search, library, devices, open link, client ID and help.
+
+use std::time::Instant;
+
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Paragraph, Wrap},
+};
+use unicode_width::UnicodeWidthStr;
+
+use super::widgets;
+use crate::{
+    engine::{CatalogItem, CatalogKind},
+    tui::{
+        app::{App, Overlay, filtered},
+        input::Input,
+        playback::format_time,
+        theme::Theme,
+    },
+};
+
+pub fn draw(
+    frame: &mut Frame,
+    app: &App,
+    overlay: &Overlay,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) {
+    let spin = widgets::spinner(now.duration_since(app.started).as_millis());
+    let wide = widgets::centered(area, 84, area.height.saturating_sub(2).min(26));
+    match overlay {
+        Overlay::Search(search) => {
+            let inner = widgets::modal(frame, theme, wide, "Search");
+            let [input, _, list, hint] = sections(inner);
+            draw_input(
+                frame,
+                theme,
+                input,
+                &search.input,
+                "Songs, artists, albums, playlists",
+            );
+            if search.loading {
+                status(frame, theme, list, &format!("{spin} Searching…"));
+            } else if search.input.trimmed().is_empty() {
+                status(frame, theme, list, "Start typing to search Spotify.");
+            } else if search.results.is_empty() && !search.shown_query.is_empty() {
+                status(frame, theme, list, "No results. Try fewer words.");
+            } else {
+                let items: Vec<&CatalogItem> = search.results.iter().collect();
+                draw_items(frame, theme, list, &items, search.selected);
+            }
+            hints(
+                frame,
+                theme,
+                hint,
+                &[
+                    ("enter", "play"),
+                    ("tab", "add to queue"),
+                    ("↑↓", "choose"),
+                    ("esc", "close"),
+                ],
+            );
+        }
+        Overlay::Library { filter, selected } => {
+            let inner = widgets::modal(frame, theme, wide, "Your library");
+            let [input, _, list, hint] = sections(inner);
+            draw_input(frame, theme, input, filter, "Filter playlists");
+            match &app.playlists {
+                None => status(
+                    frame,
+                    theme,
+                    list,
+                    &format!("{spin} Loading your playlists…"),
+                ),
+                Some(items) => {
+                    let items = filtered(items, filter);
+                    if items.is_empty() {
+                        status(frame, theme, list, "No playlists match.");
+                    } else {
+                        draw_items(frame, theme, list, &items, *selected);
+                    }
+                }
+            }
+            hints(
+                frame,
+                theme,
+                hint,
+                &[("enter", "play"), ("↑↓", "choose"), ("esc", "close")],
+            );
+        }
+        Overlay::Devices { selected } => {
+            let height = (app.devices.len() as u16 + 6).clamp(8, 16);
+            let inner =
+                widgets::modal(frame, theme, widgets::centered(area, 56, height), "Play on");
+            let [list, hint] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+            if app.devices.is_empty() {
+                let lines = vec![
+                    Line::styled("No Spotify devices found.", theme.fg(theme.text)),
+                    Line::default(),
+                    Line::styled(
+                        "Open Spotify on this computer, your phone or a speaker. It shows up here within a few seconds.",
+                        theme.fg(theme.muted),
+                    ),
+                ];
+                frame.render_widget(
+                    Paragraph::new(lines).wrap(Wrap { trim: true }),
+                    widgets::inset(list, 0, 1),
+                );
+            } else {
+                let lines: Vec<Line> = app
+                    .devices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| {
+                        let marker = if d.is_active { "● " } else { "  " };
+                        let line = Line::from(vec![
+                            Span::styled(marker, theme.fg(theme.accent)),
+                            Span::styled(d.name.clone(), widgets::bold().fg(theme.text.into())),
+                            Span::styled(format!("  {}", d.kind), theme.fg(theme.muted)),
+                        ]);
+                        selectable(theme, line, i == *selected, list.width)
+                    })
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), widgets::inset(list, 0, 1));
+            }
+            hints(
+                frame,
+                theme,
+                hint,
+                &[("enter", "move playback here"), ("esc", "close")],
+            );
+        }
+        Overlay::Link { input, error } => {
+            let inner = widgets::modal(
+                frame,
+                theme,
+                widgets::centered(area, 72, 9),
+                "Open a Spotify link",
+            );
+            prompt(
+                frame,
+                theme,
+                inner,
+                input,
+                "https://open.spotify.com/…",
+                error.as_deref(),
+                "Paste a link to a song, album, playlist or artist.",
+            );
+        }
+        Overlay::ClientId { input, error } => {
+            let inner = widgets::modal(
+                frame,
+                theme,
+                widgets::centered(area, 76, 12),
+                "Your own client ID",
+            );
+            prompt(
+                frame,
+                theme,
+                inner,
+                input,
+                "32 letters and digits",
+                error.as_deref(),
+                "Create an app at developer.spotify.com/dashboard with the redirect URI \
+                 http://127.0.0.1:5588/login, then paste its client ID. Leave it empty to use \
+                 the default.",
+            );
+        }
+        Overlay::Help => draw_help(frame, theme, area),
+    }
+}
+
+/// Input row, gap, list, hint row.
+fn sections(inner: Rect) -> [Rect; 4] {
+    Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner)
+}
+
+fn draw_input(frame: &mut Frame, theme: &Theme, area: Rect, input: &Input, placeholder: &str) {
+    let mut spans = vec![Span::styled("› ", theme.accent_style())];
+    if input.text.is_empty() {
+        spans.push(Span::styled("▏", theme.fg(theme.accent)));
+        spans.push(Span::styled(placeholder.to_owned(), theme.fg(theme.muted)));
+    } else {
+        // Keep the end of long input visible.
+        let room = (area.width as usize).saturating_sub(4);
+        let text = &input.text;
+        let mut start = 0;
+        while text[start..].width() > room {
+            start += text[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        spans.push(Span::styled(
+            text[start..].to_owned(),
+            widgets::bold().fg(theme.text.into()),
+        ));
+        spans.push(Span::styled("▏", theme.fg(theme.accent)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn prompt(
+    frame: &mut Frame,
+    theme: &Theme,
+    inner: Rect,
+    input: &Input,
+    placeholder: &str,
+    error: Option<&str>,
+    help: &str,
+) {
+    let [text, _, field, _, err, hint] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(widgets::inset(inner, 0, 1));
+    frame.render_widget(
+        Paragraph::new(Line::styled(help.to_owned(), theme.fg(theme.subtle)))
+            .wrap(Wrap { trim: true }),
+        text,
+    );
+    draw_input(frame, theme, field, input, placeholder);
+    if let Some(error) = error {
+        frame.render_widget(
+            Paragraph::new(Line::styled(error.to_owned(), theme.fg(theme.error))),
+            err,
+        );
+    }
+    hints(
+        frame,
+        theme,
+        hint,
+        &[("enter", "confirm"), ("esc", "cancel")],
+    );
+}
+
+fn status(frame: &mut Frame, theme: &Theme, area: Rect, text: &str) {
+    frame.render_widget(
+        Paragraph::new(Line::styled(text.to_owned(), theme.fg(theme.muted))),
+        widgets::inset(area, 1, 1),
+    );
+}
+
+fn hints(frame: &mut Frame, theme: &Theme, area: Rect, pairs: &[(&str, &str)]) {
+    frame.render_widget(
+        Paragraph::new(widgets::hints(theme, pairs, area.width as usize)),
+        area,
+    );
+}
+
+fn kind_colour(theme: &Theme, kind: CatalogKind) -> Style {
+    let hue = match kind {
+        CatalogKind::Track => theme.accent,
+        CatalogKind::Album => theme.accent.mix(theme.warning, 0.5),
+        CatalogKind::Artist => theme.accent.mix(theme.text, 0.5),
+        CatalogKind::Playlist | CatalogKind::Collection => theme.accent.mix(theme.error, 0.45),
+    };
+    theme.fg(hue)
+}
+
+/// A scrolling list of catalogue items with the selection kept in view.
+fn draw_items(
+    frame: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    items: &[&CatalogItem],
+    selected: usize,
+) {
+    let height = area.height as usize;
+    let width = area.width as usize;
+    let selected = selected.min(items.len().saturating_sub(1));
+    let first = selected.saturating_sub(height.saturating_sub(1));
+    let lines: Vec<Line> = items
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(height)
+        .map(|(i, item)| {
+            let badge = format!("{:<9}", widgets::spaced(item.kind.label()).replace(' ', ""));
+            let time = item
+                .duration_ms
+                .map(|d| format!("  {}", format_time(d)))
+                .unwrap_or_default();
+            let room = width.saturating_sub(badge.width() + time.width() + 3);
+            let name = widgets::fit(&item.name, room);
+            let detail_room = room.saturating_sub(name.width() + 3);
+            let detail = if detail_room > 3 && !item.detail.is_empty() {
+                format!("  {}", widgets::fit(&item.detail, detail_room))
+            } else {
+                String::new()
+            };
+            let used = badge.width() + name.width() + detail.width() + time.width() + 2;
+            let line = Line::from(vec![
+                Span::styled(badge, kind_colour(theme, item.kind)),
+                Span::styled(name, widgets::bold().fg(theme.text.into())),
+                Span::styled(detail, theme.fg(theme.muted)),
+                Span::raw(" ".repeat(width.saturating_sub(used))),
+                Span::styled(time, theme.fg(theme.muted)),
+            ]);
+            selectable(theme, line, i == selected, area.width)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Mark the selected row with a bar and a tinted background.
+fn selectable<'a>(theme: &Theme, line: Line<'a>, selected: bool, width: u16) -> Line<'a> {
+    let mut spans = vec![Span::styled(
+        if selected { "▌ " } else { "  " },
+        theme.fg(theme.accent),
+    )];
+    spans.extend(line.spans);
+    let mut line = Line::from(spans);
+    if selected {
+        let pad = (width as usize).saturating_sub(line.width());
+        line.spans.push(Span::raw(" ".repeat(pad)));
+        line = line.style(Style::new().bg(theme.surface.mix(theme.accent, 0.22).into()));
+    }
+    line
+}
+
+fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
+    let keys: &[(&str, &str)] = &[
+        ("space  k", "play / pause"),
+        ("n  p", "next / previous"),
+        ("←  →", "seek 5 s (shift: 15 s)"),
+        ("0 – 9", "jump to 0 – 90 %"),
+        ("+  -", "volume (or scroll)"),
+        ("m", "mute"),
+        ("s", "shuffle"),
+        ("r", "repeat: off, all, one"),
+        ("/", "search"),
+        ("l", "your playlists"),
+        ("L", "play Liked Songs"),
+        ("o", "open a Spotify link (or paste one)"),
+        ("d", "choose a device"),
+        ("tab", "lyrics / up next"),
+        ("X", "sign out"),
+        ("q", "quit"),
+    ];
+    let height = keys.len() as u16 + 4;
+    let inner = widgets::modal(frame, theme, widgets::centered(area, 60, height), "Keys");
+    let lines: Vec<Line> = keys
+        .iter()
+        .map(|(k, v)| {
+            Line::from(vec![
+                Span::styled(format!("{k:>10}"), theme.accent_style()),
+                Span::raw("   "),
+                Span::styled(*v, theme.fg(theme.text)),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), widgets::inset(inner, 0, 1));
+}

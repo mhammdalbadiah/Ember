@@ -1,0 +1,171 @@
+//! Drawing. Everything here is a pure function of [`App`], except that the
+//! player records where the progress bar and cover went (for mouse clicks
+//! and cover encoding).
+
+mod logo;
+mod overlay;
+mod player;
+mod sign_in;
+mod widgets;
+
+use std::time::Instant;
+
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
+    widgets::{Block, Paragraph},
+};
+
+use super::{
+    app::{App, NoticeKind},
+    theme::Theme,
+};
+use crate::engine::ConnectionState;
+
+/// Below this size Ember asks for a bigger window instead of drawing a
+/// cramped layout.
+const MIN_WIDTH: u16 = 40;
+const MIN_HEIGHT: u16 = 12;
+
+pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
+    let theme = app.theme(now);
+    let area = frame.area();
+    frame.render_widget(Block::new().style(theme.background()), area);
+    app.hits = Default::default();
+
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        let msg = Paragraph::new(vec![
+            Line::styled("Ember", theme.accent_style()),
+            Line::styled("Make the window a little bigger.", theme.fg(theme.subtle)),
+        ])
+        .alignment(ratatui::layout::Alignment::Center);
+        frame.render_widget(msg, widgets::centered(area, area.width, 2));
+        return;
+    }
+
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    draw_header(frame, app, &theme, header, now);
+    if app.in_player() {
+        player::draw(frame, app, &theme, body, now);
+    } else {
+        sign_in::draw(frame, app, &theme, body, now);
+    }
+    draw_footer(frame, app, &theme, footer);
+    if let Some(overlay) = &app.overlay {
+        overlay::draw(frame, app, overlay, &theme, body, now);
+    }
+    draw_notice(frame, app, &theme, body);
+}
+
+fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+    let area = widgets::inset(area, 2, 0);
+    let left = Line::from(vec![
+        Span::styled("◆ ", theme.fg(theme.accent)),
+        Span::styled("ember", theme.accent_style()),
+    ]);
+    frame.render_widget(Paragraph::new(left), area);
+
+    let mut right = Vec::new();
+    if let ConnectionState::Reconnecting {
+        message,
+        retry_in_secs,
+    } = &app.connection
+    {
+        let _ = message;
+        right.push(Span::styled(
+            format!(
+                "{} reconnecting (retry in {retry_in_secs}s)",
+                widgets::spinner(now.duration_since(app.started).as_millis())
+            ),
+            theme.fg(theme.warning),
+        ));
+    } else if app.in_player() {
+        if let Some(device) = app.devices.iter().find(|d| d.is_active) {
+            right.push(Span::styled("▸ ", theme.fg(theme.accent)));
+            right.push(Span::styled(device.name.clone(), theme.fg(theme.subtle)));
+        }
+        if let Some(user) = &app.username {
+            if !right.is_empty() {
+                right.push(Span::styled("  ·  ", theme.fg(theme.border)));
+            }
+            right.push(Span::styled(user.clone(), theme.fg(theme.muted)));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(right)).alignment(ratatui::layout::Alignment::Right),
+        area,
+    );
+}
+
+fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let area = widgets::inset(area, 2, 0);
+    let pairs: &[(&str, &str)] = if app.overlay.is_some() {
+        &[]
+    } else if app.in_player() {
+        &[
+            ("space", "play"),
+            ("n/p", "skip"),
+            ("←→", "seek"),
+            ("/", "search"),
+            ("l", "library"),
+            ("d", "devices"),
+            ("tab", "lyrics/queue"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]
+    } else {
+        match app.connection {
+            ConnectionState::SignedOut { .. } => {
+                &[("enter", "sign in"), ("i", "client ID"), ("q", "quit")]
+            }
+            ConnectionState::WaitingForBrowser { .. } => &[
+                ("enter", "open browser"),
+                ("c", "copy link"),
+                ("esc", "cancel"),
+                ("q", "quit"),
+            ],
+            ConnectionState::Failed { .. } => &[("r", "retry"), ("x", "sign out"), ("q", "quit")],
+            _ => &[("q", "quit")],
+        }
+    };
+    frame.render_widget(
+        Paragraph::new(widgets::hints(theme, pairs, area.width as usize))
+            .alignment(ratatui::layout::Alignment::Center),
+        area,
+    );
+}
+
+/// A toast in the bottom-right corner.
+fn draw_notice(frame: &mut Frame, app: &App, theme: &Theme, body: Rect) {
+    let Some(notice) = &app.notice else { return };
+    let colour = match notice.kind {
+        NoticeKind::Info => theme.accent,
+        NoticeKind::Error => theme.error,
+    };
+    let max = body.width.saturating_sub(4).min(70) as usize;
+    let text = widgets::fit(&notice.text, max.saturating_sub(6));
+    let width = (unicode_width::UnicodeWidthStr::width(text.as_str()) + 6) as u16;
+    let area = Rect {
+        x: body.right().saturating_sub(width + 2),
+        y: body.bottom().saturating_sub(3),
+        width,
+        height: 3,
+    };
+    frame.render_widget(ratatui::widgets::Clear, area);
+    let block = ratatui::widgets::Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(theme.fg(colour))
+        .style(theme.surface_style());
+    let line = Line::from(vec![
+        Span::styled("● ", theme.fg(colour)),
+        Span::styled(text, theme.fg(theme.text)),
+    ]);
+    frame.render_widget(Paragraph::new(line).block(block), area);
+}

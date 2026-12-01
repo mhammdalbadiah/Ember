@@ -3,7 +3,7 @@
 //! The engine runs on its own Tokio runtime in a background thread. The UI
 //! talks to it only through [`EngineHandle::send`] (non-blocking) and receives
 //! [`Event`]s as a stream, so network and audio work can never freeze the
-//! window.
+//! terminal.
 //!
 //! Backends share this Command/Event API:
 //! - [`web`] (default): Ember controls the official Spotify app through the
@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use crate::{config::AppConfig, spotify::SpotifyLink};
 
 /// Requests from the UI.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     SignIn,
     CancelSignIn,
@@ -35,8 +35,23 @@ pub enum Command {
     Previous,
     /// Volume in librespot's range, `0..=u16::MAX`.
     SetVolume(u16),
+    /// Jump to a position in the current track.
+    Seek(u32),
+    SetShuffle(bool),
+    SetRepeat(Repeat),
     PlayLikedSongs,
     PlayLink(SpotifyLink),
+    /// Play a Spotify URI from search or the library: a track or episode on
+    /// its own, anything else as a context.
+    PlayUri(String),
+    /// Add a track or episode URI to the end of the queue.
+    AddToQueue(String),
+    /// Search the catalogue; answered with [`Event::SearchResults`].
+    Search(String),
+    /// Fetch the user's playlists; answered with [`Event::Playlists`].
+    LoadPlaylists,
+    /// Fetch what plays next; answered with [`Event::Queue`].
+    LoadQueue,
     /// Move playback to another Spotify device.
     TransferTo(String),
     /// Use a different Spotify client ID for the next sign-in. Empty means
@@ -57,6 +72,14 @@ pub enum Event {
     ClientId {
         custom: bool,
     },
+    SearchResults {
+        query: String,
+        items: Vec<CatalogItem>,
+    },
+    Playlists(Vec<CatalogItem>),
+    /// Tracks that play after the current one.
+    Queue(Vec<TrackInfo>),
+    /// Something the user should know about. Shown briefly.
     Notice(String),
     /// The engine has shut down; the app can exit.
     Stopped,
@@ -98,21 +121,100 @@ pub enum PlaybackUpdate {
     /// Nothing is playing on this device (e.g. playback moved elsewhere).
     Stopped,
     Volume(u16),
+    /// Where playback is in the current track, as last reported.
+    Position(u32),
+    Modes {
+        shuffle: bool,
+        repeat: Repeat,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Repeat {
+    #[default]
+    Off,
+    /// Repeat the album or playlist.
+    Context,
+    Track,
+}
+
+impl Repeat {
+    /// Off, then all, then one, like the Spotify app.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Context,
+            Self::Context => Self::Track,
+            Self::Track => Self::Off,
+        }
+    }
+
+    /// The Web API's name for this mode.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Context => "context",
+            Self::Track => "track",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "context" => Self::Context,
+            "track" => Self::Track,
+            _ => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackInfo {
     pub uri: String,
     pub title: String,
     pub artists: Vec<String>,
     pub album: Option<String>,
     pub duration_ms: u32,
+    /// Cover image URL, around 300 to 640 px wide.
+    pub art_url: Option<String>,
 }
 
 impl TrackInfo {
     pub fn artist_line(&self) -> String {
         self.artists.join(", ")
     }
+}
+
+/// What a catalogue entry is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogKind {
+    Track,
+    Album,
+    Artist,
+    Playlist,
+    /// The user's Liked Songs.
+    Collection,
+}
+
+impl CatalogKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Track => "Song",
+            Self::Album => "Album",
+            Self::Artist => "Artist",
+            Self::Playlist => "Playlist",
+            Self::Collection => "Library",
+        }
+    }
+}
+
+/// A search result or library entry the user can play.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogItem {
+    pub kind: CatalogKind,
+    pub uri: String,
+    pub name: String,
+    /// Artists, owner or track count, depending on the kind.
+    pub detail: String,
+    pub duration_ms: Option<u32>,
 }
 
 /// A Spotify Connect device (the Spotify app, a phone, a speaker).
@@ -196,5 +298,16 @@ async fn run_backend(
         return librespot::Engine::new(config, commands, events).run().await;
     }
     log::info!("controlling the Spotify app through the Web API");
-    web::Engine::new(config, commands, events).run().await
+    let engine = web::Engine::new(config, commands, events);
+    // Debug builds can talk to a local mock of the Web API, for UI work
+    // without a Spotify account.
+    #[cfg(debug_assertions)]
+    let engine = match std::env::var("EMBER_DEV_API_BASE") {
+        Ok(base) => engine.with_endpoints(web::api::Endpoints {
+            token_url: format!("{base}/api/token"),
+            api_base: base,
+        }),
+        Err(_) => engine,
+    };
+    engine.run().await
 }

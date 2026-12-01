@@ -13,10 +13,16 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 
 use super::{
-    model::{Device, DevicesResponse, ErrorResponse, PlayerState, User},
+    model::{
+        Device, DevicesResponse, ErrorResponse, Item, Page, PlayerState, Playlist, QueueResponse,
+        SearchResponse, User,
+    },
     token::{self, TokenSet, now_secs},
 };
-use crate::auth::{self, AuthError};
+use crate::{
+    auth::{self, AuthError},
+    engine::Repeat,
+};
 
 pub const API_BASE: &str = "https://api.spotify.com/v1";
 
@@ -47,14 +53,14 @@ impl ApiError {
             Self::SignInRequired => {
                 "Your Spotify session has expired. Please sign in again.".into()
             }
-            Self::NoActiveDevice => "Nothing is playing right now. Press Play to start.".into(),
+            Self::NoActiveDevice => "Nothing is playing right now. Press space to start.".into(),
             Self::NoDevice => "Ember couldn't find the Spotify app. Open Spotify on this \
-                 computer or your phone, then press Play again."
+                 computer or your phone, then try again."
                 .into(),
             Self::PremiumRequired => "Controlling playback needs a Spotify Premium account.".into(),
             Self::RateLimited(after) => format!(
                 "Spotify asked Ember to slow down. Trying again in {} s. Using your own \
-                 client ID avoids this (see the sign-in screen).",
+                 client ID avoids this (press i on the sign-in screen).",
                 after.as_secs().max(1)
             ),
             Self::Restricted(message) => format!("Spotify couldn't do that: {message}"),
@@ -194,6 +200,70 @@ impl Api {
             .map(drop)
     }
 
+    pub async fn seek(&self, position_ms: u32, device: Option<&str>) -> Result<(), ApiError> {
+        let path = format!("/me/player/seek?position_ms={position_ms}");
+        self.send(Method::PUT, &with_device(&path, device), None)
+            .await
+            .map(drop)
+    }
+
+    pub async fn set_shuffle(&self, on: bool, device: Option<&str>) -> Result<(), ApiError> {
+        let path = format!("/me/player/shuffle?state={on}");
+        self.send(Method::PUT, &with_device(&path, device), None)
+            .await
+            .map(drop)
+    }
+
+    pub async fn set_repeat(&self, mode: Repeat, device: Option<&str>) -> Result<(), ApiError> {
+        let path = format!("/me/player/repeat?state={}", mode.as_str());
+        self.send(Method::PUT, &with_device(&path, device), None)
+            .await
+            .map(drop)
+    }
+
+    pub async fn add_to_queue(&self, uri: &str, device: Option<&str>) -> Result<(), ApiError> {
+        let path = format!("/me/player/queue?uri={}", encode(uri));
+        self.send(Method::POST, &with_device(&path, device), None)
+            .await
+            .map(drop)
+    }
+
+    /// What plays after the current item.
+    pub async fn queue(&self) -> Result<Vec<Item>, ApiError> {
+        Ok(self
+            .get_json::<QueueResponse>("/me/player/queue")
+            .await?
+            .map(|r| r.queue.into_iter().flatten().collect())
+            .unwrap_or_default())
+    }
+
+    pub async fn search(&self, query: &str) -> Result<SearchResponse, ApiError> {
+        let path = format!(
+            "/search?q={}&type=track,artist,album,playlist&limit=10",
+            encode(query)
+        );
+        Ok(self.get_json(&path).await?.unwrap_or_default())
+    }
+
+    /// The user's playlists, up to 200.
+    pub async fn playlists(&self) -> Result<Vec<Playlist>, ApiError> {
+        let mut all = Vec::new();
+        for page in 0..4 {
+            let path = format!("/me/playlists?limit=50&offset={}", page * 50);
+            let items: Vec<Playlist> = self
+                .get_json::<Page<Playlist>>(&path)
+                .await?
+                .map(|p| p.into_items().collect())
+                .unwrap_or_default();
+            let done = items.len() < 50;
+            all.extend(items);
+            if done {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
     // ---- plumbing ------------------------------------------------------
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>, ApiError> {
@@ -302,11 +372,14 @@ fn with_device(path: &str, device: Option<&str>) -> String {
     match device {
         Some(id) => {
             let sep = if path.contains('?') { '&' } else { '?' };
-            let id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
-            format!("{path}{sep}device_id={id}")
+            format!("{path}{sep}device_id={}", encode(id))
         }
         None => path.to_owned(),
     }
+}
+
+fn encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 /// Map an error response to something Ember can act on.
