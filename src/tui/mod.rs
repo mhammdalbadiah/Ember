@@ -7,6 +7,7 @@
 mod app;
 mod color;
 mod input;
+mod logo;
 mod lyrics;
 mod media;
 mod palette;
@@ -45,11 +46,26 @@ use crate::{
 /// How long to let the engine shut down cleanly when quitting.
 const QUIT_GRACE: Duration = Duration::from_millis(1500);
 
+/// How covers and the logo are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ImageMode {
+    /// Ask the terminal what it supports.
+    #[default]
+    Auto,
+    /// Kitty graphics (Ghostty, kitty, WezTerm).
+    Kitty,
+    Sixel,
+    Iterm2,
+    /// Coloured half blocks; works everywhere.
+    Blocks,
+    /// No covers.
+    Off,
+}
+
 /// How the player draws.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
-    /// Show album covers.
-    pub covers: bool,
+    pub images: ImageMode,
     /// Paint Ember's own background instead of keeping the terminal's.
     pub paint_background: bool,
     pub mouse: bool,
@@ -58,7 +74,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            covers: true,
+            images: ImageMode::Auto,
             paint_background: true,
             mouse: true,
         }
@@ -79,11 +95,7 @@ pub fn run(config: AppConfig, options: Options) -> io::Result<()> {
     let _ = execute!(io::stdout(), EnableBracketedPaste);
 
     // Ask the terminal which image protocol it speaks before reading input.
-    let picker = options.covers.then(|| {
-        Picker::from_query_stdio()
-            .inspect_err(|e| log::info!("terminal graphics query failed ({e}); using half blocks"))
-            .unwrap_or_else(|_| Picker::halfblocks())
-    });
+    let picker = make_picker(options.images);
 
     let result = runtime.block_on(event_loop(&mut terminal, config, options, picker));
 
@@ -113,7 +125,12 @@ async fn event_loop(
         media.covers_enabled(),
         options.paint_background,
     );
+    app.graphics = media.graphics_protocol().is_some();
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
+    app.logo_animated = !app.cover_blocks_overlays;
+    let logo_background = options
+        .paint_background
+        .then(|| theme::Theme::new(theme::DEFAULT_ACCENT, true).base());
     let mut input = EventStream::new();
 
     loop {
@@ -123,6 +140,9 @@ async fn event_loop(
         terminal.draw(|frame| view::draw(frame, &mut app, now))?;
         if let Some((url, cover, size)) = app.wanted_encoding() {
             media.encode_cover(url, cover, size);
+        }
+        if let Some(size) = app.wanted_logo_encoding() {
+            media.encode_logo(size, logo_background, app.logo_animated);
         }
 
         let wake = app.next_wake(now);
@@ -175,6 +195,49 @@ async fn event_loop(
     Ok(())
 }
 
+/// The image renderer for `mode`. `None` turns covers off.
+fn make_picker(mode: ImageMode) -> Option<Picker> {
+    use ratatui_image::picker::ProtocolType;
+    let forced = match mode {
+        ImageMode::Off => return None,
+        ImageMode::Blocks => return Some(Picker::halfblocks()),
+        ImageMode::Auto => None,
+        ImageMode::Kitty => Some(ProtocolType::Kitty),
+        ImageMode::Sixel => Some(ProtocolType::Sixel),
+        ImageMode::Iterm2 => Some(ProtocolType::Iterm2),
+    };
+    let mut picker = Picker::from_query_stdio()
+        .inspect_err(|e| log::info!("terminal graphics query failed: {e}"))
+        .unwrap_or_else(|_| Picker::halfblocks());
+    match forced {
+        Some(protocol) => picker.set_protocol_type(protocol),
+        // The query can miss on a busy or remote terminal; Ghostty and kitty
+        // always speak kitty graphics, so trust their environment.
+        None if picker.protocol_type() == ProtocolType::Halfblocks
+            && std::env::var_os("TMUX").is_none()
+            && speaks_kitty_graphics(|k| std::env::var(k).ok()) =>
+        {
+            log::info!("terminal query found no graphics; using kitty graphics for this terminal");
+            picker.set_protocol_type(ProtocolType::Kitty);
+        }
+        None => {}
+    }
+    log::info!("image protocol: {:?}", picker.protocol_type());
+    Some(picker)
+}
+
+/// Whether the environment names a terminal with kitty graphics.
+fn speaks_kitty_graphics(var: impl Fn(&str) -> Option<String>) -> bool {
+    let term = var("TERM").unwrap_or_default();
+    let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    term.contains("ghostty")
+        || term.contains("kitty")
+        || program == "ghostty"
+        || program == "kitty"
+        || var("GHOSTTY_RESOURCES_DIR").is_some()
+        || var("KITTY_WINDOW_ID").is_some()
+}
+
 /// Copy with the OSC 52 escape sequence, which works over SSH too.
 fn copy_to_clipboard(text: &str) {
     use base64::Engine as _;
@@ -188,5 +251,44 @@ async fn sleep_opt(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline.into()).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logo_encodes_for_kitty_graphics() {
+        use ratatui::layout::Size;
+        use ratatui_image::{Resize, picker::ProtocolType};
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ProtocolType::Kitty);
+        let size = Size::new(32, 16);
+        let protocol = picker
+            .new_protocol(
+                logo::image(&logo::frames()[0], None),
+                size,
+                Resize::Scale(Some(image::imageops::FilterType::Nearest)),
+            )
+            .expect("kitty encoding");
+        assert_eq!(protocol.size(), size);
+    }
+
+    #[test]
+    fn recognises_kitty_graphics_terminals() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(speaks_kitty_graphics(env(&[("TERM", "xterm-ghostty")])));
+        assert!(speaks_kitty_graphics(env(&[("TERM_PROGRAM", "ghostty")])));
+        assert!(speaks_kitty_graphics(env(&[("TERM", "xterm-kitty")])));
+        assert!(!speaks_kitty_graphics(env(&[("TERM", "xterm-256color")])));
+        assert!(!speaks_kitty_graphics(env(&[])));
     }
 }

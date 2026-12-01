@@ -83,9 +83,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
     }
 }
 
-fn draw_idle(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
-    let mut lines = logo::lines(theme.bg);
-    lines.push(Line::default());
+fn draw_idle(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let mut lines = Vec::new();
     if app.playback.status == PlayStatus::Loading {
         let spin = widgets::spinner(now.duration_since(app.started).as_millis());
         lines.push(Line::styled(
@@ -107,11 +106,16 @@ fn draw_idle(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Insta
             theme.fg(theme.muted),
         ));
     }
-    let height = lines.len() as u16;
-    frame.render_widget(
-        Paragraph::new(lines).alignment(Alignment::Center),
-        widgets::centered(area, area.width, height),
-    );
+    let text_height = lines.len() as u16;
+    let logo_size = logo::size_for(area.height.saturating_sub(text_height + 2));
+    let block = widgets::centered(area, area.width, logo_size.height + 1 + text_height);
+    logo::draw(frame, app, theme, block, logo_size, now);
+    let text = Rect {
+        y: block.y + logo_size.height + 1,
+        height: text_height.min(block.height.saturating_sub(logo_size.height + 1)),
+        ..block
+    };
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), text);
 }
 
 /// The cover, centred and as large as fits (cells are about twice as tall

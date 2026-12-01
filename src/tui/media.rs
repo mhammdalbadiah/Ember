@@ -9,7 +9,7 @@ use ratatui::layout::Size;
 use ratatui_image::{Resize, picker::Picker, protocol::Protocol};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{color::Rgb, lyrics, lyrics::Lyrics, palette};
+use super::{color::Rgb, logo, lyrics, lyrics::Lyrics, palette};
 use crate::engine::TrackInfo;
 
 /// A decoded cover and the accent colour taken from it.
@@ -34,6 +34,11 @@ pub enum Loaded {
     Lyrics {
         uri: String,
         lyrics: Lyrics,
+    },
+    /// The logo's animation frames encoded at a size in cells.
+    Logo {
+        size: Size,
+        frames: Vec<Protocol>,
     },
 }
 
@@ -108,6 +113,32 @@ impl Media {
                 size,
                 protocol,
             });
+        });
+    }
+
+    /// Encode the logo's frames (or just the first) for terminal graphics.
+    pub fn encode_logo(&self, size: Size, background: Option<Rgb>, animated: bool) {
+        let Some(picker) = self.picker.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let count = if animated { logo::FRAMES } else { 1 };
+            let frames = logo::frames()[..count]
+                .iter()
+                .filter_map(|f| {
+                    picker
+                        .new_protocol(
+                            logo::image(f, background),
+                            size,
+                            // Pixel art: scale up without smoothing.
+                            Resize::Scale(Some(image::imageops::FilterType::Nearest)),
+                        )
+                        .inspect_err(|e| log::debug!("logo encoding failed: {e}"))
+                        .ok()
+                })
+                .collect();
+            let _ = tx.send(Loaded::Logo { size, frames });
         });
     }
 
