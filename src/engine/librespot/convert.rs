@@ -48,6 +48,7 @@ pub fn track_info(item: &AudioItem) -> TrackInfo {
         artists,
         album: album.filter(|a| !a.is_empty()),
         duration_ms: item.duration_ms,
+        art_url: None,
     }
 }
 

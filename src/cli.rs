@@ -1,0 +1,471 @@
+//! The command line: `ember` opens the player; subcommands control playback
+//! without it, which is handy for scripts and keyboard shortcuts.
+
+use std::{process::ExitCode, time::Duration};
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+use crate::{
+    auth::{OAuthSettings, PendingSignIn},
+    config::AppConfig,
+    engine::{
+        Repeat,
+        web::{
+            api::{Api, ApiError, Endpoints, PlayTarget},
+            model::{PlayerState, pick_device},
+            token::{self, TokenSet, now_secs},
+        },
+    },
+    spotify::SpotifyLink,
+    tui::{self, playback_time},
+};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "ember",
+    version,
+    about = "A fast, beautiful Spotify player for your terminal.",
+    long_about = "A fast, beautiful Spotify player for your terminal.\n\n\
+        Run `ember` to open the player. Ember controls the official Spotify app \
+        (on this computer, your phone or a speaker) and needs Spotify Premium."
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Cmd>,
+    /// Don't show album covers.
+    #[arg(long, global = true)]
+    pub no_covers: bool,
+    /// Keep the terminal's own background colour (for transparent terminals).
+    #[arg(long, global = true)]
+    pub transparent: bool,
+    /// Don't capture the mouse (keeps the terminal's text selection).
+    #[arg(long, global = true)]
+    pub no_mouse: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Cmd {
+    /// Show what's playing.
+    Status {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resume, or play a Spotify link or the top search result.
+    Play {
+        /// A Spotify link or URI, or words to search for.
+        what: Vec<String>,
+    },
+    /// Pause playback.
+    Pause,
+    /// Play or pause.
+    Toggle,
+    /// Skip to the next track.
+    Next,
+    /// Go back to the previous track.
+    #[command(alias = "prev")]
+    Previous,
+    /// Show or set the volume: `40`, `+10` or `-10`.
+    #[command(alias = "vol")]
+    Volume {
+        #[arg(allow_hyphen_values = true)]
+        level: Option<String>,
+    },
+    /// Jump to a time (`1:30`) or move by seconds (`+15`, `-15`).
+    Seek {
+        #[arg(allow_hyphen_values = true)]
+        position: String,
+    },
+    /// Turn shuffle on or off (toggles without an argument).
+    Shuffle { state: Option<OnOff> },
+    /// Set repeat: off, all or one (cycles without an argument).
+    Repeat { mode: Option<RepeatArg> },
+    /// List Spotify devices.
+    Devices,
+    /// Sign in to Spotify in the browser.
+    Login,
+    /// Forget the saved sign-in.
+    Logout,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum RepeatArg {
+    Off,
+    All,
+    One,
+}
+
+/// Parse the command line and run it.
+pub fn main(config: AppConfig) -> ExitCode {
+    let cli = Cli::parse();
+    let Some(command) = cli.command else {
+        let options = tui::Options {
+            covers: !cli.no_covers,
+            paint_background: !cli.transparent,
+            mouse: !cli.no_mouse,
+        };
+        return match tui::run(config, options) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("ember: the terminal stopped working: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    };
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("ember: couldn't start: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(command, config)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::NotSignedIn) => {
+            eprintln!("ember: you're not signed in. Run `ember login` (or just `ember`) first.");
+            ExitCode::from(2)
+        }
+        Err(Failure::Message(message)) => {
+            eprintln!("ember: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+enum Failure {
+    NotSignedIn,
+    Message(String),
+}
+
+impl From<ApiError> for Failure {
+    fn from(e: ApiError) -> Self {
+        match e {
+            ApiError::SignInRequired => Self::NotSignedIn,
+            ApiError::NoActiveDevice => Self::Message(
+                "nothing is playing. Open Spotify somewhere, or run `ember` to pick a device."
+                    .into(),
+            ),
+            other => Self::Message(other.user_message()),
+        }
+    }
+}
+
+type Result<T = ()> = std::result::Result<T, Failure>;
+
+async fn run(command: Cmd, config: AppConfig) -> Result {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(8))
+        .user_agent(concat!("Ember/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_default();
+
+    match command {
+        Cmd::Login => return login(&config, &http).await,
+        Cmd::Logout => {
+            token::delete(&config.paths.token_file()).await;
+            println!("Signed out.");
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let tokens = token::load(&config.paths.token_file(), &config.client_id)
+        .await
+        .ok_or(Failure::NotSignedIn)?;
+    let api = Api::new(
+        http,
+        Endpoints::default(),
+        tokens,
+        Some(config.paths.token_file()),
+    );
+
+    match command {
+        Cmd::Status { json } => status(&api, json).await,
+        Cmd::Play { what } => play(&api, &what.join(" ")).await,
+        Cmd::Pause => Ok(api.pause(None).await?),
+        Cmd::Toggle => match api.player().await? {
+            Some(state) if state.is_playing => Ok(api.pause(None).await?),
+            _ => play(&api, "").await,
+        },
+        Cmd::Next => Ok(api.next(None).await?),
+        Cmd::Previous => Ok(api.previous(None).await?),
+        Cmd::Volume { level } => volume(&api, level.as_deref()).await,
+        Cmd::Seek { position } => seek(&api, &position).await,
+        Cmd::Shuffle { state } => {
+            let on = match state {
+                Some(s) => matches!(s, OnOff::On),
+                None => !current(&api).await?.shuffle_state,
+            };
+            api.set_shuffle(on, None).await?;
+            println!("Shuffle {}.", if on { "on" } else { "off" });
+            Ok(())
+        }
+        Cmd::Repeat { mode } => {
+            let mode = match mode {
+                Some(RepeatArg::Off) => Repeat::Off,
+                Some(RepeatArg::All) => Repeat::Context,
+                Some(RepeatArg::One) => Repeat::Track,
+                None => current(&api).await?.repeat().next(),
+            };
+            api.set_repeat(mode, None).await?;
+            let label = match mode {
+                Repeat::Off => "off",
+                Repeat::Context => "all",
+                Repeat::Track => "one",
+            };
+            println!("Repeat {label}.");
+            Ok(())
+        }
+        Cmd::Devices => {
+            let devices = api.devices().await?;
+            if devices.is_empty() {
+                println!("No Spotify devices found. Open Spotify on this computer or your phone.");
+            }
+            for d in devices {
+                let marker = if d.is_active { "●" } else { " " };
+                println!("{marker} {}  ({})", d.name, d.kind);
+            }
+            Ok(())
+        }
+        Cmd::Login | Cmd::Logout => unreachable!("handled above"),
+    }
+}
+
+async fn current(api: &Api) -> Result<PlayerState> {
+    api.player()
+        .await?
+        .ok_or(Failure::from(ApiError::NoActiveDevice))
+}
+
+async fn status(api: &Api, json: bool) -> Result {
+    let state = api.player().await?;
+    if json {
+        let value = match &state {
+            None => serde_json::json!({ "playing": false }),
+            Some(s) => {
+                let track = s.item.as_ref().map(|i| i.track_info());
+                serde_json::json!({
+                    "playing": s.is_playing,
+                    "title": track.as_ref().map(|t| t.title.clone()),
+                    "artists": track.as_ref().map(|t| t.artists.clone()),
+                    "album": track.as_ref().and_then(|t| t.album.clone()),
+                    "uri": track.as_ref().map(|t| t.uri.clone()),
+                    "progress_ms": s.progress_ms,
+                    "duration_ms": track.as_ref().map(|t| t.duration_ms),
+                    "shuffle": s.shuffle_state,
+                    "repeat": s.repeat().as_str(),
+                    "device": s.device.as_ref().map(|d| d.name.clone()),
+                    "volume": s.device.as_ref().and_then(|d| d.volume_percent),
+                })
+            }
+        };
+        println!("{value}");
+        return Ok(());
+    }
+    match state
+        .as_ref()
+        .and_then(|s| s.item.as_ref().map(|i| (s, i.track_info())))
+    {
+        None => println!("Nothing playing."),
+        Some((s, track)) => {
+            let icon = if s.is_playing { "▶" } else { "❚❚" };
+            let progress = s.progress_ms.unwrap_or(0).min(u64::from(u32::MAX)) as u32;
+            let device = s
+                .device
+                .as_ref()
+                .map(|d| format!("  ·  {}", d.name))
+                .unwrap_or_default();
+            println!(
+                "{icon} {} — {}  {} / {}{device}",
+                track.title,
+                track.artist_line(),
+                playback_time(progress),
+                playback_time(track.duration_ms),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Resume, play a link, or search and play the top song.
+async fn play(api: &Api, what: &str) -> Result {
+    let what = what.trim();
+    let target = if what.is_empty() {
+        PlayTarget::Resume
+    } else if let Ok(link) = SpotifyLink::parse(what) {
+        target_for(&link.uri())
+    } else {
+        let results = api.search(what).await?.catalog_items();
+        let first = results
+            .into_iter()
+            .next()
+            .ok_or_else(|| Failure::Message(format!("nothing found for \"{what}\".")))?;
+        println!("▶ {} — {}", first.name, first.detail);
+        target_for(&first.uri)
+    };
+    match api.play(&target, None).await {
+        Err(ApiError::NoActiveDevice) => {
+            // Nothing active: use the best available device.
+            let devices = api.devices().await?;
+            let id = pick_device(&devices)
+                .and_then(|d| d.id.clone())
+                .ok_or_else(|| Failure::from(ApiError::NoDevice))?;
+            Ok(api.play(&target, Some(&id)).await?)
+        }
+        other => Ok(other?),
+    }
+}
+
+fn target_for(uri: &str) -> PlayTarget {
+    if uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:") {
+        PlayTarget::Tracks(vec![uri.to_owned()])
+    } else {
+        PlayTarget::Context(uri.to_owned())
+    }
+}
+
+async fn volume(api: &Api, level: Option<&str>) -> Result {
+    let now = current(api)
+        .await?
+        .device
+        .and_then(|d| d.volume_percent)
+        .unwrap_or(50);
+    let Some(level) = level else {
+        println!("Volume {now}%");
+        return Ok(());
+    };
+    let target = parse_level(level, now).ok_or_else(|| {
+        Failure::Message(format!(
+            "\"{level}\" isn't a volume. Use 0 to 100, +10 or -10."
+        ))
+    })?;
+    api.set_volume(target, None).await?;
+    println!("Volume {target}%");
+    Ok(())
+}
+
+/// `40`, `+10` or `-10`, relative to `now`, clamped to 0..=100.
+fn parse_level(level: &str, now: u8) -> Option<u8> {
+    let level = level.trim().trim_end_matches('%');
+    let value: i32 = level.trim_start_matches('+').parse().ok()?;
+    let target = if level.starts_with(['+', '-']) {
+        i32::from(now) + value
+    } else {
+        value
+    };
+    Some(target.clamp(0, 100) as u8)
+}
+
+async fn seek(api: &Api, position: &str) -> Result {
+    let state = current(api).await?;
+    let progress = state.progress_ms.unwrap_or(0) as i64;
+    let duration = state.item.as_ref().map_or(0, |i| i64::from(i.duration_ms));
+    let target = parse_position(position, progress).ok_or_else(|| {
+        Failure::Message(format!(
+            "\"{position}\" isn't a position. Use 1:30, 90, +15 or -15."
+        ))
+    })?;
+    let target = target.clamp(0, duration.max(1) - 1) as u32;
+    api.seek(target, None).await?;
+    println!("{}", playback_time(target));
+    Ok(())
+}
+
+/// `1:30`, `90` (seconds), or `+15` / `-15` relative to `progress_ms`.
+fn parse_position(text: &str, progress_ms: i64) -> Option<i64> {
+    let text = text.trim();
+    if let Some(rest) = text.strip_prefix(['+', '-']) {
+        let secs: i64 = rest.parse().ok()?;
+        let sign = if text.starts_with('-') { -1 } else { 1 };
+        return Some(progress_ms + sign * secs * 1000);
+    }
+    let mut total = 0i64;
+    for part in text.split(':') {
+        total = total * 60 + part.parse::<i64>().ok()?;
+    }
+    Some(total * 1000)
+}
+
+async fn login(config: &AppConfig, http: &reqwest::Client) -> Result {
+    let settings = OAuthSettings {
+        client_id: config.client_id.clone(),
+        redirect_port: config.redirect_port,
+    };
+    let pending = PendingSignIn::start(settings)
+        .await
+        .map_err(|e| Failure::Message(e.user_message()))?;
+    let url = pending.url().to_string();
+    println!("Opening Spotify in your browser. If nothing opens, visit:\n\n  {url}\n");
+    let open_url = url.clone();
+    let _ = tokio::task::spawn_blocking(move || open::that_detached(open_url)).await;
+    println!("Waiting for you to approve Ember…");
+    let grant = pending
+        .finish(http)
+        .await
+        .map_err(|e| Failure::Message(e.user_message()))?;
+    let tokens = TokenSet::from_grant(&config.client_id, grant, now_secs()).ok_or_else(|| {
+        Failure::Message("Spotify didn't return a complete sign-in. Please try again.".into())
+    })?;
+    token::save(&config.paths.token_file(), &tokens)
+        .await
+        .map_err(|e| Failure::Message(format!("couldn't save the sign-in: {e}")))?;
+    let api = Api::new(
+        http.clone(),
+        Endpoints::default(),
+        tokens,
+        Some(config.paths.token_file()),
+    );
+    match api.me().await {
+        Ok(user) => println!(
+            "Signed in as {}. Run `ember` to start listening.",
+            user.label()
+        ),
+        Err(_) => println!("Signed in. Run `ember` to start listening."),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_levels() {
+        assert_eq!(parse_level("40", 10), Some(40));
+        assert_eq!(parse_level("+10", 95), Some(100));
+        assert_eq!(parse_level("-10", 5), Some(0));
+        assert_eq!(parse_level("30%", 0), Some(30));
+        assert_eq!(parse_level("loud", 0), None);
+    }
+
+    #[test]
+    fn positions() {
+        assert_eq!(parse_position("1:30", 0), Some(90_000));
+        assert_eq!(parse_position("90", 0), Some(90_000));
+        assert_eq!(parse_position("1:02:03", 0), Some(3_723_000));
+        assert_eq!(parse_position("+15", 10_000), Some(25_000));
+        assert_eq!(parse_position("-15", 10_000), Some(-5_000));
+        assert_eq!(parse_position("soon", 0), None);
+    }
+
+    #[test]
+    fn parses_commands() {
+        let cli = Cli::try_parse_from(["ember", "volume", "-10"]).unwrap();
+        assert!(matches!(cli.command, Some(Cmd::Volume { level: Some(l) }) if l == "-10"));
+        let cli = Cli::try_parse_from(["ember", "play", "daft", "punk"]).unwrap();
+        assert!(matches!(cli.command, Some(Cmd::Play { what }) if what == ["daft", "punk"]));
+        let cli = Cli::try_parse_from(["ember", "--transparent"]).unwrap();
+        assert!(cli.command.is_none() && cli.transparent);
+    }
+}

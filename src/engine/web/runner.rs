@@ -1,0 +1,997 @@
+//! The Web API engine loop.
+//!
+//! Every request runs in its own task and reports back through a channel, so
+//! a slow request never delays the next command. Player state is polled
+//! (faster while playing) and only changes are sent to the UI.
+
+use std::{future::pending, time::Duration};
+
+use tokio::{
+    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    task::JoinHandle,
+    time::{Instant, sleep, sleep_until},
+};
+
+use super::{
+    api::{Api, ApiError, Endpoints, PlayTarget},
+    model::{Device, PlayerState, User, pick_device},
+    token::{self, TokenSet, now_secs},
+};
+use crate::{
+    auth::{AuthError, OAuthSettings, PendingSignIn, TokenGrant},
+    config::{AppConfig, DEFAULT_CLIENT_ID, is_valid_client_id},
+    engine::{
+        CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, PlaybackUpdate,
+        Repeat, volume,
+    },
+};
+
+const POLL_PLAYING: Duration = Duration::from_millis(1000);
+const POLL_IDLE: Duration = Duration::from_secs(3);
+const DEVICE_REFRESH: Duration = Duration::from_secs(10);
+/// Check the result of a command this soon after it succeeds.
+const CONFIRM_DELAY: Duration = Duration::from_millis(300);
+/// Ignore polled play state and volume this long after the user changes them,
+/// so a poll that raced the command doesn't flip the UI back.
+const OPTIMISTIC_HOLD: Duration = Duration::from_millis(1500);
+/// Send at most one volume request per this interval while dragging.
+const VOLUME_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Poll this long after a track should have ended, to pick up the next one.
+const TRACK_END_SLACK: Duration = Duration::from_millis(250);
+/// How long to wait for the Spotify app to appear after opening it.
+const DEVICE_WAIT: Duration = Duration::from_secs(20);
+
+/// A playback request, performed in a background task.
+#[derive(Debug, Clone)]
+enum Action {
+    Play(PlayTarget),
+    Pause,
+    Next,
+    Previous,
+    Volume(u8),
+    Seek(u32),
+    Shuffle(bool),
+    Repeat(Repeat),
+    Queue(String),
+    Transfer(String),
+}
+
+impl Action {
+    /// Whether this action should find (or open) a device when none is active.
+    fn starts_playback(&self) -> bool {
+        matches!(self, Self::Play(_))
+    }
+
+    async fn perform(&self, api: &Api, device: Option<&str>) -> Result<(), ApiError> {
+        match self {
+            Self::Play(target) => api.play(target, device).await,
+            Self::Pause => api.pause(device).await,
+            Self::Next => api.next(device).await,
+            Self::Previous => api.previous(device).await,
+            Self::Volume(percent) => api.set_volume(*percent, device).await,
+            Self::Seek(ms) => api.seek(*ms, device).await,
+            Self::Shuffle(on) => api.set_shuffle(*on, device).await,
+            Self::Repeat(mode) => api.set_repeat(*mode, device).await,
+            Self::Queue(uri) => api.add_to_queue(uri, device).await,
+            Self::Transfer(id) => api.transfer(id, true).await,
+        }
+    }
+}
+
+/// Results of background work, tagged with the session they belong to.
+enum Internal {
+    SignInUrl {
+        session: u64,
+        url: String,
+        opened: bool,
+    },
+    SignInDone {
+        session: u64,
+        result: Result<TokenGrant, AuthError>,
+    },
+    Connected {
+        session: u64,
+        result: Result<(Api, User), ApiError>,
+    },
+    Polled {
+        session: u64,
+        result: Result<Option<Box<PlayerState>>, ApiError>,
+    },
+    Devices {
+        session: u64,
+        result: Result<Vec<Device>, ApiError>,
+    },
+    ActionDone {
+        session: u64,
+        result: Result<(), ApiError>,
+    },
+    /// A search, playlist or queue lookup; the event goes straight to the UI.
+    Query {
+        session: u64,
+        result: Result<Event, ApiError>,
+    },
+}
+
+/// What the server last told us.
+#[derive(Debug, Default)]
+struct Snapshot {
+    track_uri: Option<String>,
+    is_playing: bool,
+    volume: Option<u8>,
+    device_id: Option<String>,
+    /// Whether the UI has the play state for the current track.
+    status_sent: bool,
+    /// Shuffle and repeat, once known.
+    modes: Option<(bool, Repeat)>,
+}
+
+pub struct Engine {
+    config: AppConfig,
+    commands: UnboundedReceiver<Command>,
+    events: UnboundedSender<Event>,
+    internal_tx: UnboundedSender<Internal>,
+    internal_rx: UnboundedReceiver<Internal>,
+    http: reqwest::Client,
+    endpoints: Endpoints,
+
+    /// Bumped whenever sign-in state changes; stale task results are dropped.
+    session: u64,
+    api: Option<Api>,
+    user: Option<User>,
+    sign_in_task: Option<JoinHandle<()>>,
+    connect_task: Option<JoinHandle<()>>,
+    /// Network trouble while connected; cleared by the next successful poll.
+    degraded: bool,
+    failures: u32,
+    retry_at: Option<Instant>,
+
+    next_poll: Option<Instant>,
+    poll_in_flight: bool,
+    next_devices: Option<Instant>,
+    devices_in_flight: bool,
+    snapshot: Snapshot,
+    devices: Vec<DeviceInfo>,
+    /// The play state the user asked for, until the server catches up.
+    optimistic_playing: Option<(bool, Instant)>,
+    hold_volume_until: Option<Instant>,
+    hold_modes_until: Option<Instant>,
+    hold_position_until: Option<Instant>,
+    pending_volume: Option<u8>,
+    volume_send_at: Option<Instant>,
+}
+
+impl Engine {
+    pub fn new(
+        config: AppConfig,
+        commands: UnboundedReceiver<Command>,
+        events: UnboundedSender<Event>,
+    ) -> Self {
+        let (internal_tx, internal_rx) = mpsc::unbounded_channel();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(8))
+            .user_agent(concat!("Ember/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_default();
+        Self {
+            config,
+            commands,
+            events,
+            internal_tx,
+            internal_rx,
+            http,
+            endpoints: Endpoints::default(),
+            session: 0,
+            api: None,
+            user: None,
+            sign_in_task: None,
+            connect_task: None,
+            degraded: false,
+            failures: 0,
+            retry_at: None,
+            next_poll: None,
+            poll_in_flight: false,
+            next_devices: None,
+            devices_in_flight: false,
+            snapshot: Snapshot::default(),
+            devices: Vec::new(),
+            optimistic_playing: None,
+            hold_volume_until: None,
+            hold_modes_until: None,
+            hold_position_until: None,
+            pending_volume: None,
+            volume_send_at: None,
+        }
+    }
+
+    /// Use other API endpoints (tests).
+    pub fn with_endpoints(mut self, endpoints: Endpoints) -> Self {
+        self.endpoints = endpoints;
+        self
+    }
+
+    pub async fn run(mut self) {
+        self.emit_state(ConnectionState::Starting);
+        self.emit(Event::ClientId {
+            custom: self.config.uses_custom_client_id(),
+        });
+        self.connect_saved().await;
+
+        loop {
+            tokio::select! {
+                command = self.commands.recv() => match command {
+                    Some(Command::Shutdown) | None => break,
+                    Some(command) => self.handle_command(command).await,
+                },
+                Some(internal) = self.internal_rx.recv() => self.handle_internal(internal).await,
+                _ = sleep_opt(self.retry_at) => {
+                    self.retry_at = None;
+                    self.connect_saved().await;
+                }
+                _ = sleep_opt(self.next_poll) => self.start_poll(),
+                _ = sleep_opt(self.next_devices) => self.start_device_refresh(),
+                _ = sleep_opt(self.volume_send_at) => self.flush_volume(),
+            }
+        }
+
+        abort(&mut self.sign_in_task);
+        abort(&mut self.connect_task);
+        // The Spotify app keeps playing after Ember closes, like any remote.
+        self.emit(Event::Stopped);
+    }
+
+    // ---- commands ------------------------------------------------------
+
+    async fn handle_command(&mut self, command: Command) {
+        log::debug!("command: {command:?}");
+        match command {
+            Command::SignIn => self.start_sign_in(),
+            Command::CancelSignIn => {
+                self.session += 1;
+                abort(&mut self.sign_in_task);
+                self.emit_state(ConnectionState::SignedOut { message: None });
+            }
+            Command::SignOut => {
+                token::delete(&self.config.paths.token_file()).await;
+                self.disconnect(None);
+            }
+            Command::Retry => {
+                if self.api.is_some() {
+                    self.next_poll = Some(Instant::now());
+                } else {
+                    self.connect_saved().await;
+                }
+            }
+            Command::SetClientId(id) => self.set_client_id(id).await,
+            Command::Shutdown => unreachable!("handled in run"),
+            _ if self.api.is_none() => {}
+            Command::PlayPause => {
+                let playing = self.expected_playing();
+                self.optimistic_playing = Some((!playing, Instant::now() + OPTIMISTIC_HOLD));
+                if playing {
+                    self.perform(Action::Pause);
+                } else {
+                    self.perform(Action::Play(PlayTarget::Resume));
+                }
+            }
+            Command::Next => self.perform(Action::Next),
+            Command::Previous => self.perform(Action::Previous),
+            Command::SetVolume(v) => {
+                self.pending_volume = Some(volume::to_percent(v));
+                self.hold_volume_until = Some(Instant::now() + OPTIMISTIC_HOLD);
+                self.volume_send_at
+                    .get_or_insert(Instant::now() + VOLUME_DEBOUNCE);
+            }
+            Command::PlayLikedSongs => {
+                if let Some(user) = &self.user {
+                    let uri = format!("spotify:user:{}:collection", user.id);
+                    self.start_playing(PlayTarget::Context(uri));
+                }
+            }
+            Command::PlayLink(link) => self.start_playing(play_target(&link.uri())),
+            Command::PlayUri(uri) => self.start_playing(play_target(&uri)),
+            Command::Seek(ms) => {
+                self.hold_position_until = Some(Instant::now() + OPTIMISTIC_HOLD);
+                self.perform(Action::Seek(ms));
+            }
+            Command::SetShuffle(on) => {
+                let repeat = self.snapshot.modes.map_or(Repeat::Off, |m| m.1);
+                self.set_modes(on, repeat);
+                self.perform(Action::Shuffle(on));
+            }
+            Command::SetRepeat(mode) => {
+                let shuffle = self.snapshot.modes.is_some_and(|m| m.0);
+                self.set_modes(shuffle, mode);
+                self.perform(Action::Repeat(mode));
+            }
+            Command::AddToQueue(uri) => {
+                self.notice("Added to queue.");
+                self.perform(Action::Queue(uri));
+            }
+            Command::Search(query) => self.query(move |api| async move {
+                let items = api.search(&query).await?.catalog_items();
+                Ok(Event::SearchResults { query, items })
+            }),
+            Command::LoadPlaylists => {
+                let liked = self.user.as_ref().map(|user| CatalogItem {
+                    kind: CatalogKind::Collection,
+                    uri: format!("spotify:user:{}:collection", user.id),
+                    name: "Liked Songs".into(),
+                    detail: "Your library".into(),
+                    duration_ms: None,
+                });
+                self.query(move |api| async move {
+                    let playlists = api.playlists().await?;
+                    let items = liked
+                        .into_iter()
+                        .chain(playlists.iter().map(|p| p.catalog_item()))
+                        .collect();
+                    Ok(Event::Playlists(items))
+                });
+            }
+            Command::LoadQueue => self.query(|api| async move {
+                let queue = api.queue().await?;
+                Ok(Event::Queue(queue.iter().map(|i| i.track_info()).collect()))
+            }),
+            Command::TransferTo(id) => {
+                self.notice("Moving playback…");
+                self.perform(Action::Transfer(id));
+            }
+        }
+    }
+
+    fn start_playing(&mut self, target: PlayTarget) {
+        self.optimistic_playing = Some((true, Instant::now() + OPTIMISTIC_HOLD));
+        self.perform(Action::Play(target));
+    }
+
+    /// Run an action in the background.
+    fn perform(&mut self, action: Action) {
+        let Some(api) = self.api.clone() else { return };
+        let session = self.session;
+        let tx = self.internal_tx.clone();
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let result = perform_with_device(&api, &action, &events).await;
+            if let Err(e) = &result {
+                log::warn!("{action:?} failed: {e}");
+            }
+            let _ = tx.send(Internal::ActionDone { session, result });
+        });
+    }
+
+    /// Run a lookup in the background and pass its result to the UI.
+    fn query<F, Fut>(&mut self, lookup: F)
+    where
+        F: FnOnce(Api) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Event, ApiError>> + Send,
+    {
+        let Some(api) = self.api.clone() else { return };
+        let session = self.session;
+        let tx = self.internal_tx.clone();
+        tokio::spawn(async move {
+            let result = lookup(api).await;
+            let _ = tx.send(Internal::Query { session, result });
+        });
+    }
+
+    /// Show new shuffle/repeat modes now and keep them until the server agrees.
+    fn set_modes(&mut self, shuffle: bool, repeat: Repeat) {
+        self.snapshot.modes = Some((shuffle, repeat));
+        self.hold_modes_until = Some(Instant::now() + OPTIMISTIC_HOLD);
+        self.emit(Event::Playback(PlaybackUpdate::Modes { shuffle, repeat }));
+    }
+
+    fn flush_volume(&mut self) {
+        self.volume_send_at = None;
+        if let Some(percent) = self.pending_volume.take() {
+            self.perform(Action::Volume(percent));
+            // Anything that arrives while this is in flight waits a beat.
+            self.hold_volume_until = Some(Instant::now() + OPTIMISTIC_HOLD);
+        }
+    }
+
+    fn expected_playing(&self) -> bool {
+        match self.optimistic_playing {
+            Some((playing, until)) if Instant::now() < until => playing,
+            _ => self.snapshot.is_playing,
+        }
+    }
+
+    async fn set_client_id(&mut self, id: String) {
+        let id = id.trim().to_owned();
+        let path = self.config.paths.client_id_file();
+        if id.is_empty() {
+            let _ = tokio::fs::remove_file(&path).await;
+            self.config.client_id = DEFAULT_CLIENT_ID.to_owned();
+        } else if is_valid_client_id(&id) {
+            if let Some(dir) = path.parent() {
+                let _ = tokio::fs::create_dir_all(dir).await;
+            }
+            if let Err(e) = tokio::fs::write(&path, &id).await {
+                log::warn!("could not save client ID: {e}");
+            }
+            self.config.client_id = id;
+        } else {
+            self.notice("That doesn't look like a Spotify client ID (32 letters and digits).");
+            return;
+        }
+        self.emit(Event::ClientId {
+            custom: self.config.uses_custom_client_id(),
+        });
+        // A sign-in made with another client ID can't be refreshed with this one.
+        if self.api.is_some() {
+            token::delete(&self.config.paths.token_file()).await;
+            self.disconnect(Some("Client ID changed. Please sign in again.".into()));
+        } else {
+            self.notice("Client ID saved. Sign in to use it.");
+        }
+    }
+
+    // ---- sign-in and connection ----------------------------------------
+
+    fn start_sign_in(&mut self) {
+        self.session += 1;
+        let session = self.session;
+        abort(&mut self.sign_in_task);
+        abort(&mut self.connect_task);
+        let settings = OAuthSettings {
+            client_id: self.config.client_id.clone(),
+            redirect_port: self.config.redirect_port,
+        };
+        let http = self.http.clone();
+        let tx = self.internal_tx.clone();
+        self.sign_in_task = Some(tokio::spawn(async move {
+            let pending = match PendingSignIn::start(settings).await {
+                Ok(pending) => pending,
+                Err(e) => {
+                    let _ = tx.send(Internal::SignInDone {
+                        session,
+                        result: Err(e),
+                    });
+                    return;
+                }
+            };
+            let url = pending.url().to_string();
+            let open_url = url.clone();
+            let opened = tokio::task::spawn_blocking(move || open::that_detached(open_url))
+                .await
+                .map(|r| r.is_ok())
+                .unwrap_or(false);
+            let _ = tx.send(Internal::SignInUrl {
+                session,
+                url,
+                opened,
+            });
+            let result = pending.finish(&http).await;
+            let _ = tx.send(Internal::SignInDone { session, result });
+        }));
+    }
+
+    async fn connect_saved(&mut self) {
+        match token::load(&self.config.paths.token_file(), &self.config.client_id).await {
+            Some(tokens) => self.connect(tokens),
+            None => self.emit_state(ConnectionState::SignedOut { message: None }),
+        }
+    }
+
+    fn connect(&mut self, tokens: TokenSet) {
+        self.session += 1;
+        let session = self.session;
+        abort(&mut self.connect_task);
+        self.retry_at = None;
+        self.emit_state(ConnectionState::Connecting);
+
+        let api = Api::new(
+            self.http.clone(),
+            self.endpoints.clone(),
+            tokens,
+            Some(self.config.paths.token_file()),
+        );
+        let tx = self.internal_tx.clone();
+        self.connect_task = Some(tokio::spawn(async move {
+            let result = api.me().await.map(|user| (api, user));
+            let _ = tx.send(Internal::Connected { session, result });
+        }));
+    }
+
+    /// Forget the connection and show the sign-in screen.
+    fn disconnect(&mut self, message: Option<String>) {
+        self.session += 1;
+        abort(&mut self.sign_in_task);
+        abort(&mut self.connect_task);
+        self.api = None;
+        self.user = None;
+        self.retry_at = None;
+        self.next_poll = None;
+        self.next_devices = None;
+        self.poll_in_flight = false;
+        self.devices_in_flight = false;
+        self.reset_playback();
+        self.emit_state(ConnectionState::SignedOut { message });
+    }
+
+    fn reset_playback(&mut self) {
+        self.snapshot = Snapshot::default();
+        self.optimistic_playing = None;
+        self.pending_volume = None;
+        self.volume_send_at = None;
+        self.devices.clear();
+        self.emit(Event::Playback(PlaybackUpdate::Stopped));
+        self.emit(Event::Devices(Vec::new()));
+    }
+
+    fn schedule_retry(&mut self, error: &ApiError) {
+        let delay = match error {
+            ApiError::RateLimited(after) => *after,
+            _ => backoff(self.failures),
+        };
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = Some(Instant::now() + delay);
+        self.emit_state(ConnectionState::Reconnecting {
+            message: error.user_message(),
+            retry_in_secs: delay.as_secs().max(1),
+        });
+    }
+
+    // ---- background results --------------------------------------------
+
+    async fn handle_internal(&mut self, internal: Internal) {
+        match internal {
+            Internal::SignInUrl {
+                session,
+                url,
+                opened,
+            } if session == self.session => {
+                self.emit_state(ConnectionState::WaitingForBrowser {
+                    url,
+                    browser_opened: opened,
+                });
+            }
+            Internal::SignInDone { session, result } if session == self.session => {
+                self.sign_in_task = None;
+                match result
+                    .map(|grant| TokenSet::from_grant(&self.config.client_id, grant, now_secs()))
+                {
+                    Ok(Some(tokens)) => {
+                        if let Err(e) = token::save(&self.config.paths.token_file(), &tokens).await
+                        {
+                            log::warn!("could not save sign-in: {e}");
+                        }
+                        self.connect(tokens);
+                    }
+                    Ok(None) => self.emit_state(ConnectionState::SignedOut {
+                        message: Some(
+                            "Spotify didn't return a complete sign-in. Please try again.".into(),
+                        ),
+                    }),
+                    Err(e) => {
+                        log::warn!("sign-in failed: {e}");
+                        self.emit_state(ConnectionState::SignedOut {
+                            message: Some(e.user_message()),
+                        });
+                    }
+                }
+            }
+            Internal::Connected { session, result } if session == self.session => {
+                self.connect_task = None;
+                self.on_connected(result).await;
+            }
+            Internal::Polled { session, result } if session == self.session => {
+                self.poll_in_flight = false;
+                self.on_polled(result).await;
+            }
+            Internal::Devices { session, result } if session == self.session => {
+                self.devices_in_flight = false;
+                self.next_devices = Some(Instant::now() + DEVICE_REFRESH);
+                match result {
+                    Ok(devices) => {
+                        self.set_devices(devices.iter().filter_map(Device::info).collect())
+                    }
+                    Err(e) => log::debug!("device refresh failed: {e}"),
+                }
+            }
+            Internal::ActionDone { session, result } if session == self.session => match result {
+                Ok(()) => self.poll_soon(CONFIRM_DELAY),
+                Err(e) => self.on_action_failed(e).await,
+            },
+            Internal::Query { session, result } if session == self.session => match result {
+                Ok(event) => self.emit(event),
+                Err(ApiError::SignInRequired) => {
+                    token::delete(&self.config.paths.token_file()).await;
+                    self.disconnect(Some(ApiError::SignInRequired.user_message()));
+                }
+                Err(e) => {
+                    log::warn!("lookup failed: {e}");
+                    self.notice(&e.user_message());
+                }
+            },
+            _ => log::trace!("dropping result from an earlier session"),
+        }
+    }
+
+    async fn on_connected(&mut self, result: Result<(Api, User), ApiError>) {
+        match result {
+            Ok((api, user)) => {
+                if user.is_premium() == Some(false) {
+                    self.emit_state(ConnectionState::Failed {
+                        message: "Ember needs a Spotify Premium account to control playback. \
+                                  Upgrade at spotify.com/premium, then sign in again."
+                            .into(),
+                    });
+                    return;
+                }
+                log::info!("signed in to Spotify as {}", user.id);
+                self.failures = 0;
+                self.degraded = false;
+                self.emit_state(ConnectionState::Connected {
+                    username: user.label(),
+                });
+                self.api = Some(api);
+                self.user = Some(user);
+                self.next_poll = Some(Instant::now());
+                self.next_devices = Some(Instant::now());
+            }
+            Err(ApiError::SignInRequired) => {
+                token::delete(&self.config.paths.token_file()).await;
+                self.disconnect(Some(ApiError::SignInRequired.user_message()));
+            }
+            Err(e) => {
+                log::warn!("connecting failed: {e}");
+                self.schedule_retry(&e);
+            }
+        }
+    }
+
+    async fn on_action_failed(&mut self, error: ApiError) {
+        // Undo the optimistic change: show what the server says.
+        self.optimistic_playing = None;
+        self.hold_volume_until = None;
+        self.hold_modes_until = None;
+        self.hold_position_until = None;
+        self.emit_current_status();
+        match error {
+            ApiError::SignInRequired => {
+                token::delete(&self.config.paths.token_file()).await;
+                self.disconnect(Some(ApiError::SignInRequired.user_message()));
+            }
+            ApiError::RateLimited(after) => {
+                self.next_poll = Some(Instant::now() + after);
+                self.notice(&ApiError::RateLimited(after).user_message());
+            }
+            other => {
+                self.notice(&other.user_message());
+                self.poll_soon(CONFIRM_DELAY);
+            }
+        }
+    }
+
+    // ---- polling -------------------------------------------------------
+
+    fn poll_soon(&mut self, delay: Duration) {
+        let at = Instant::now() + delay;
+        self.next_poll = Some(self.next_poll.map_or(at, |t| t.min(at)));
+    }
+
+    fn start_poll(&mut self) {
+        self.next_poll = None;
+        let Some(api) = self.api.clone() else { return };
+        if self.poll_in_flight {
+            // Poll again as soon as the current one lands.
+            self.next_poll = Some(Instant::now() + CONFIRM_DELAY);
+            return;
+        }
+        self.poll_in_flight = true;
+        let session = self.session;
+        let tx = self.internal_tx.clone();
+        tokio::spawn(async move {
+            let result = api.player().await.map(|s| s.map(Box::new));
+            let _ = tx.send(Internal::Polled { session, result });
+        });
+    }
+
+    fn start_device_refresh(&mut self) {
+        self.next_devices = None;
+        let Some(api) = self.api.clone() else { return };
+        if self.devices_in_flight {
+            return;
+        }
+        self.devices_in_flight = true;
+        let session = self.session;
+        let tx = self.internal_tx.clone();
+        tokio::spawn(async move {
+            let result = api.devices().await;
+            let _ = tx.send(Internal::Devices { session, result });
+        });
+    }
+
+    async fn on_polled(&mut self, result: Result<Option<Box<PlayerState>>, ApiError>) {
+        let result = result.map(|s| s.map(|s| *s));
+        match result {
+            Ok(state) => {
+                if self.degraded {
+                    self.degraded = false;
+                    self.failures = 0;
+                    if let Some(user) = &self.user {
+                        self.emit_state(ConnectionState::Connected {
+                            username: user.label(),
+                        });
+                        // The UI cleared playback while degraded; resend it.
+                        self.snapshot = Snapshot::default();
+                        let devices = std::mem::take(&mut self.devices);
+                        self.set_devices(devices);
+                    }
+                }
+                let remaining = state.as_ref().and_then(remaining_ms);
+                self.apply_state(state);
+                let mut interval = if self.snapshot.is_playing {
+                    POLL_PLAYING
+                } else {
+                    POLL_IDLE
+                };
+                // Pick up the next track the moment this one ends.
+                if let Some(ms) = remaining.filter(|_| self.snapshot.is_playing) {
+                    interval = interval.min(Duration::from_millis(ms) + TRACK_END_SLACK);
+                }
+                if self.next_poll.is_none() {
+                    self.next_poll = Some(Instant::now() + interval);
+                }
+            }
+            Err(ApiError::SignInRequired) => {
+                token::delete(&self.config.paths.token_file()).await;
+                self.disconnect(Some(ApiError::SignInRequired.user_message()));
+            }
+            Err(ApiError::RateLimited(after)) => {
+                log::warn!("rate limited for {after:?}");
+                self.next_poll = Some(Instant::now() + after);
+            }
+            Err(e @ ApiError::Network(_)) => {
+                let delay = backoff(self.failures);
+                self.failures = self.failures.saturating_add(1);
+                self.degraded = true;
+                self.next_poll = Some(Instant::now() + delay);
+                self.emit_state(ConnectionState::Reconnecting {
+                    message: e.user_message(),
+                    retry_in_secs: delay.as_secs(),
+                });
+            }
+            Err(e) => {
+                log::warn!("polling failed: {e}");
+                self.next_poll = Some(Instant::now() + POLL_IDLE);
+            }
+        }
+    }
+
+    /// Compare with the last snapshot and tell the UI what changed.
+    fn apply_state(&mut self, state: Option<PlayerState>) {
+        let now = Instant::now();
+        let Some(state) = state else {
+            if self.snapshot.track_uri.is_some() || self.snapshot.is_playing {
+                self.emit(Event::Playback(PlaybackUpdate::Stopped));
+            }
+            self.snapshot.track_uri = None;
+            self.snapshot.is_playing = false;
+            self.snapshot.status_sent = false;
+            if self.snapshot.device_id.take().is_some() {
+                self.mark_active(None);
+            }
+            return;
+        };
+
+        if let Some(item) = &state.item
+            && self.snapshot.track_uri.as_deref() != Some(item.uri.as_str())
+        {
+            self.snapshot.track_uri = Some(item.uri.clone());
+            self.emit(Event::Playback(PlaybackUpdate::Track(item.track_info())));
+        }
+
+        // Play state: hold the user's choice until the server agrees or the hold expires.
+        let held = match self.optimistic_playing {
+            Some((wanted, until)) if now < until && wanted != state.is_playing => true,
+            _ => {
+                self.optimistic_playing = None;
+                false
+            }
+        };
+        if !held
+            && self.snapshot.track_uri.is_some()
+            && (!self.snapshot.status_sent || self.snapshot.is_playing != state.is_playing)
+        {
+            self.snapshot.is_playing = state.is_playing;
+            self.snapshot.status_sent = true;
+            self.emit_current_status();
+        }
+
+        if let Some(progress) = state.progress_ms
+            && state.item.is_some()
+            && !self.hold_position_until.is_some_and(|t| now < t)
+        {
+            let progress = u32::try_from(progress).unwrap_or(u32::MAX);
+            self.emit(Event::Playback(PlaybackUpdate::Position(progress)));
+        }
+
+        let modes = (state.shuffle_state, state.repeat());
+        if !self.hold_modes_until.is_some_and(|t| now < t) && self.snapshot.modes != Some(modes) {
+            self.snapshot.modes = Some(modes);
+            self.emit(Event::Playback(PlaybackUpdate::Modes {
+                shuffle: modes.0,
+                repeat: modes.1,
+            }));
+        }
+
+        let device = state.device.as_ref();
+        if let Some(percent) = device.and_then(|d| d.volume_percent) {
+            let holding =
+                self.hold_volume_until.is_some_and(|t| now < t) || self.pending_volume.is_some();
+            if !holding && self.snapshot.volume != Some(percent) {
+                self.snapshot.volume = Some(percent);
+                self.emit(Event::Playback(PlaybackUpdate::Volume(
+                    volume::from_percent(f32::from(percent)),
+                )));
+            }
+        }
+
+        let device_id = device.and_then(|d| d.id.clone());
+        if device_id != self.snapshot.device_id {
+            self.snapshot.device_id = device_id.clone();
+            let known = device_id
+                .as_ref()
+                .is_none_or(|id| self.devices.iter().any(|d| &d.id == id));
+            if known {
+                self.mark_active(device_id.as_deref());
+            } else {
+                // A device Ember hasn't seen yet: fetch the list now.
+                self.next_devices = Some(now);
+            }
+        }
+    }
+
+    fn emit_current_status(&self) {
+        let update = match (&self.snapshot.track_uri, self.snapshot.is_playing) {
+            (None, _) => PlaybackUpdate::Stopped,
+            (Some(_), true) => PlaybackUpdate::Playing,
+            (Some(_), false) => PlaybackUpdate::Paused,
+        };
+        self.emit(Event::Playback(update));
+    }
+
+    fn mark_active(&mut self, id: Option<&str>) {
+        let devices = self
+            .devices
+            .iter()
+            .map(|d| DeviceInfo {
+                is_active: Some(d.id.as_str()) == id,
+                ..d.clone()
+            })
+            .collect();
+        self.set_devices(devices);
+    }
+
+    fn set_devices(&mut self, devices: Vec<DeviceInfo>) {
+        if devices != self.devices || devices.is_empty() {
+            self.devices = devices.clone();
+            self.emit(Event::Devices(devices));
+        }
+    }
+
+    // ---- helpers -------------------------------------------------------
+
+    fn emit_state(&self, state: ConnectionState) {
+        self.emit(Event::Connection(state));
+    }
+
+    fn notice(&self, text: &str) {
+        self.emit(Event::Notice(text.to_owned()));
+    }
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+}
+
+/// Perform an action; if nothing is active, pick a device (opening the
+/// Spotify app if necessary) and try again there.
+async fn perform_with_device(
+    api: &Api,
+    action: &Action,
+    events: &UnboundedSender<Event>,
+) -> Result<(), ApiError> {
+    match action.perform(api, None).await {
+        Err(ApiError::NoActiveDevice) if action.starts_playback() => {
+            let device = find_or_open_device(api, events).await?;
+            action.perform(api, Some(&device)).await
+        }
+        other => other,
+    }
+}
+
+/// The id of a device to play on. Opens the Spotify app when there is none.
+async fn find_or_open_device(
+    api: &Api,
+    events: &UnboundedSender<Event>,
+) -> Result<String, ApiError> {
+    if let Some(id) = pick_device(&api.devices().await?).and_then(|d| d.id.clone()) {
+        return Ok(id);
+    }
+
+    log::info!("no Spotify device available; opening the Spotify app");
+    let _ = events.send(Event::Notice("Opening Spotify…".into()));
+    let opened = tokio::task::spawn_blocking(|| open::that_detached("spotify:"))
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false);
+    if !opened {
+        return Err(ApiError::NoDevice);
+    }
+
+    let deadline = Instant::now() + DEVICE_WAIT;
+    while Instant::now() < deadline {
+        sleep(Duration::from_secs(1)).await;
+        if let Some(id) = pick_device(&api.devices().await?).and_then(|d| d.id.clone()) {
+            let _ = events.send(Event::Notice("Playing through the Spotify app.".into()));
+            return Ok(id);
+        }
+    }
+    Err(ApiError::NoDevice)
+}
+
+/// Tracks and episodes play on their own; anything else is a context.
+fn play_target(uri: &str) -> PlayTarget {
+    if uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:") {
+        PlayTarget::Tracks(vec![uri.to_owned()])
+    } else {
+        PlayTarget::Context(uri.to_owned())
+    }
+}
+
+/// Milliseconds left in the current item, when Spotify said.
+fn remaining_ms(state: &PlayerState) -> Option<u64> {
+    let item = state.item.as_ref()?;
+    let progress = state.progress_ms?;
+    Some(u64::from(item.duration_ms).saturating_sub(progress))
+}
+
+/// Retry delays: 2s, 4s, 8s, 16s, then every 30s.
+fn backoff(failures: u32) -> Duration {
+    Duration::from_secs((2u64 << failures.min(4)).min(30))
+}
+
+fn abort(task: &mut Option<JoinHandle<()>>) {
+    if let Some(task) = task.take() {
+        task.abort();
+    }
+}
+
+async fn sleep_opt(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_grows_then_caps() {
+        let secs: Vec<u64> = (0..7).map(|n| backoff(n).as_secs()).collect();
+        assert_eq!(secs, vec![2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn links_become_play_targets() {
+        assert_eq!(
+            play_target("spotify:track:4uLU6hMCjMI75M1A2tKUQC"),
+            PlayTarget::Tracks(vec!["spotify:track:4uLU6hMCjMI75M1A2tKUQC".into()])
+        );
+        assert_eq!(
+            play_target("spotify:album:4uLU6hMCjMI75M1A2tKUQC"),
+            PlayTarget::Context("spotify:album:4uLU6hMCjMI75M1A2tKUQC".into())
+        );
+        assert_eq!(
+            play_target("spotify:user:me:collection"),
+            PlayTarget::Context("spotify:user:me:collection".into())
+        );
+    }
+}

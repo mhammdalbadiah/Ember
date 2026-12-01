@@ -9,5 +9,7 @@ mod oauth;
 mod pkce;
 
 pub use error::AuthError;
-pub use oauth::{OAuthSettings, PendingSignIn, SCOPES, parse_callback};
+pub use oauth::{
+    OAuthSettings, PendingSignIn, SCOPES, TOKEN_URL, TokenGrant, parse_callback, refresh_token,
+};
 pub use pkce::{Pkce, random_state};
