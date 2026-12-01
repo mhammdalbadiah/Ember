@@ -32,9 +32,19 @@ use crate::{
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Cmd>,
-    /// Don't show album covers.
+    /// Don't show album covers (same as `--images off`).
     #[arg(long, global = true)]
     pub no_covers: bool,
+    /// How to draw covers: auto, kitty (Ghostty, kitty, WezTerm), sixel,
+    /// iterm2, blocks or off. Also read from EMBER_IMAGES.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "EMBER_IMAGES",
+        default_value = "auto"
+    )]
+    pub images: tui::ImageMode,
     /// Keep the terminal's own background colour (for transparent terminals).
     #[arg(long, global = true)]
     pub transparent: bool,
@@ -106,7 +116,11 @@ pub fn main(config: AppConfig) -> ExitCode {
     let cli = Cli::parse();
     let Some(command) = cli.command else {
         let options = tui::Options {
-            covers: !cli.no_covers,
+            images: if cli.no_covers {
+                tui::ImageMode::Off
+            } else {
+                cli.images
+            },
             paint_background: !cli.transparent,
             mouse: !cli.no_mouse,
         };

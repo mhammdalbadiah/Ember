@@ -16,13 +16,11 @@ use crate::{
     tui::{app::App, theme::Theme},
 };
 
-pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
     let spin = widgets::spinner(now.duration_since(app.started).as_millis());
     let width = area.width.saturating_sub(4).min(68);
 
-    let mut lines = logo::lines(theme.bg);
-    lines.push(Line::default());
-    lines.push(Line::styled("e m b e r", theme.accent_style()));
+    let mut lines = vec![Line::styled("e m b e r", theme.accent_style())];
     lines.push(Line::styled(
         "Spotify, beautifully, in your terminal.",
         theme.fg(theme.muted),
@@ -53,6 +51,15 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instan
             ));
         }
         ConnectionState::SignedOut { .. } => {
+            if let Some(error) = &app.sign_in_error {
+                lines.push(Line::styled(
+                    error.clone(),
+                    Style::new()
+                        .fg(theme.error.into())
+                        .add_modifier(Modifier::BOLD),
+                ));
+                lines.push(Line::default());
+            }
             lines.push(button("enter", "Sign in with Spotify"));
             lines.push(Line::default());
             lines.push(subtle(
@@ -132,8 +139,17 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instan
     let paragraph = Paragraph::new(lines)
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: false });
-    let height = wrapped_height(&lines_for_height, width);
-    frame.render_widget(paragraph, widgets::centered(area, width, height));
+    let text_height = wrapped_height(&lines_for_height, width);
+    let logo_size = logo::size_for(area.height.saturating_sub(text_height + 2));
+    let total = logo_size.height + 1 + text_height;
+    let block = widgets::centered(area, width.max(logo_size.width), total);
+    logo::draw(frame, app, theme, block, logo_size, now);
+    let text_area = Rect {
+        y: block.y + logo_size.height + 1,
+        height: block.height.saturating_sub(logo_size.height + 1),
+        ..widgets::centered(block, width, block.height)
+    };
+    frame.render_widget(paragraph, text_area);
 }
 
 /// Rows the lines take once wrapped to `width`.

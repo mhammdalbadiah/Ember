@@ -31,7 +31,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 unicode-width = "0.2"
 
 # Command line
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 
 # Optional built-in player (see src/engine/librespot/mod.rs for why it's off by default).
 librespot-core = { version = "0.8.0", default-features = false, features = ["rustls-tls-native-roots"], optional = true }

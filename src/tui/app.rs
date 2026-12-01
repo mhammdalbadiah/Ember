@@ -100,12 +100,21 @@ pub struct CoverState {
     pub pending: Option<Size>,
 }
 
+/// The logo encoded for terminal graphics: every animation frame at one size.
+#[derive(Default)]
+pub struct LogoState {
+    pub encoded: Option<(Size, Vec<Protocol>)>,
+    pub pending: Option<Size>,
+}
+
 /// Screen areas recorded while drawing, for mouse clicks.
 #[derive(Debug, Clone, Default)]
 pub struct Hits {
     pub progress: Option<Rect>,
     /// The cell size the cover should be encoded at.
     pub cover: Option<Size>,
+    /// The cell size the logo should be encoded at.
+    pub logo: Option<Size>,
 }
 
 pub struct App {
@@ -122,8 +131,16 @@ pub struct App {
     pub playlists: Option<Vec<CatalogItem>>,
     pub cover: Option<CoverState>,
     pub covers_enabled: bool,
+    /// The terminal shows real images (kitty, sixel or iTerm2 graphics).
+    pub graphics: bool,
     /// Covers drawn with sixel or iTerm2 can't be overdrawn by pop-ups.
     pub cover_blocks_overlays: bool,
+    pub logo: LogoState,
+    /// Whether the logo flickers. Off for sixel and iTerm2, which would
+    /// resend the whole image every frame.
+    pub logo_animated: bool,
+    /// Why the last sign-in failed, shown on the sign-in screen.
+    pub sign_in_error: Option<String>,
     pub hits: Hits,
     pub started: Instant,
     paint_background: bool,
@@ -151,7 +168,11 @@ impl App {
             playlists: None,
             cover: None,
             covers_enabled,
+            graphics: false,
             cover_blocks_overlays: false,
+            logo: LogoState::default(),
+            logo_animated: true,
+            sign_in_error: None,
             hits: Hits::default(),
             started: Instant::now(),
             paint_background,
@@ -201,7 +222,9 @@ impl App {
     }
 
     fn is_animating(&self, now: Instant) -> bool {
-        self.playback.is_playing()
+        let logo_visible = !self.in_player() || self.playback.track.is_none();
+        (logo_visible && self.logo_animated)
+            || self.playback.is_playing()
             || self.accent.is_animating(now)
             || matches!(self.playback.status, PlayStatus::Loading)
             || matches!(
@@ -269,13 +292,17 @@ impl App {
 
     fn on_connection(&mut self, state: ConnectionState, now: Instant) {
         match &state {
-            ConnectionState::Connected { username } => self.username = Some(username.clone()),
+            ConnectionState::Connected { username } => {
+                self.username = Some(username.clone());
+                self.sign_in_error = None;
+            }
             ConnectionState::Reconnecting { .. } => {}
             ConnectionState::SignedOut { message } => {
                 self.username = None;
                 self.playlists = None;
-                if let Some(message) = message {
-                    self.error(message.clone(), now);
+                // Kept on the sign-in screen, not a toast that's easy to miss.
+                if message.is_some() {
+                    self.sign_in_error = message.clone();
                 }
             }
             _ => self.username = None,
@@ -301,6 +328,7 @@ impl App {
         let Some(track) = self.playback.track.clone() else {
             self.cover = None;
             self.lyrics = Lyrics::NotFound;
+            self.accent.set(DEFAULT_ACCENT, now);
             self.effects.push(Effect::SetTitle("Ember".into()));
             return;
         };
@@ -382,6 +410,14 @@ impl App {
                     }
                 }
             }
+            Loaded::Logo { size, frames } => {
+                if self.logo.pending == Some(size) {
+                    self.logo.pending = None;
+                }
+                if !frames.is_empty() {
+                    self.logo.encoded = Some((size, frames));
+                }
+            }
             Loaded::Lyrics { uri, lyrics } => {
                 if self.playback.track.as_ref().is_some_and(|t| t.uri == uri) {
                     self.lyrics = lyrics.clone();
@@ -402,6 +438,17 @@ impl App {
         }
         state.pending = Some(size);
         Some((state.url.clone(), state.cover.clone(), size))
+    }
+
+    /// After drawing: the logo size to encode, if not already done or underway.
+    pub fn wanted_logo_encoding(&mut self) -> Option<Size> {
+        let size = self.hits.logo?;
+        let have = self.logo.encoded.as_ref().map(|(s, _)| *s);
+        if have == Some(size) || self.logo.pending == Some(size) {
+            return None;
+        }
+        self.logo.pending = Some(size);
+        Some(size)
     }
 
     // ---- input ---------------------------------------------------------
@@ -504,6 +551,7 @@ impl App {
             (_, KeyCode::Char('q')) => self.quit(),
             (ConnectionState::SignedOut { .. }, KeyCode::Enter) => {
                 self.notice = None;
+                self.sign_in_error = None;
                 self.command(Command::SignIn);
             }
             (ConnectionState::SignedOut { .. }, KeyCode::Char('i')) => {

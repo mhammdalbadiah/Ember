@@ -1,56 +1,79 @@
-//! The pixel-art Ember logo, drawn with half blocks (two pixels per cell).
+//! Drawing the animated coal logo: real pixels where the terminal supports
+//! images (Ghostty, kitty, WezTerm…), half blocks everywhere else.
+
+use std::time::Instant;
 
 use ratatui::{
+    Frame,
+    layout::{Rect, Size},
     style::{Color, Style},
     text::{Line, Span},
+    widgets::Paragraph,
 };
+use ratatui_image::Image;
 
-use crate::tui::color::Rgb;
+use super::widgets;
+use crate::tui::{app::App, color::Rgb, logo, theme::Theme};
 
-const GRID: &str = include_str!("../../../assets/logo/ember-16.txt");
-
-/// Palette from `assets/logo/README.md`.
-fn pixel(c: char) -> Option<Rgb> {
-    Some(Rgb::hex(match c {
-        'W' => 0xFFF8DC,
-        'Y' => 0xFFED4A,
-        'G' => 0xFFD700,
-        'O' => 0xFF6B2B,
-        'R' => 0xFF4500,
-        'D' => 0xCC3300,
-        'C' => 0x3D1A00,
-        _ => return None,
-    }))
+/// The logo's footprint in cells: big when there's room, else small.
+pub fn size_for(height: u16) -> Size {
+    if height >= 16 {
+        Size::new(32, 16)
+    } else {
+        Size::new(16, 8)
+    }
 }
 
-/// The logo as lines, 16 columns by 8 rows. `background` fills transparent
-/// pixels; `None` keeps the terminal's own background.
-pub fn lines(background: Option<Rgb>) -> Vec<Line<'static>> {
-    let rows: Vec<Vec<Option<Rgb>>> = GRID
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.chars().map(pixel).collect())
-        .collect();
+/// Draw the logo centred at the top of `area`.
+pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, size: Size, now: Instant) {
+    let slot = Rect {
+        height: size.height.min(area.height),
+        ..widgets::centered(area, size.width, area.height)
+    };
+    let index = if app.logo_animated {
+        logo::frame_index(now.duration_since(app.started))
+    } else {
+        0
+    };
+
+    if app.graphics && app.overlay.is_none() {
+        app.hits.logo = Some(size);
+        if let Some((encoded_size, frames)) = &app.logo.encoded
+            && *encoded_size == size
+            && let Some(protocol) = frames.get(index).or_else(|| frames.first())
+        {
+            frame.render_widget(Image::new(protocol), slot);
+            return;
+        }
+    }
+
+    let factor = (logo::SIZE / usize::from(size.width)).max(1);
+    frame.render_widget(
+        Paragraph::new(lines(&logo::frames()[index], factor, theme.bg)),
+        slot,
+    );
+}
+
+/// Half-block lines: each cell shows two pixels, top as foreground.
+fn lines(frame: &logo::Frame, factor: usize, background: Option<Rgb>) -> Vec<Line<'static>> {
+    let (side, pixels) = logo::scaled(frame, factor);
     let bg = background.map_or(Color::Reset, Color::from);
-    rows.chunks(2)
-        .map(|pair| {
-            let top = &pair[0];
-            let bottom = pair.get(1);
-            let spans = top
-                .iter()
-                .enumerate()
-                .map(|(x, t)| {
-                    let b = bottom.and_then(|row| row.get(x).copied().flatten());
-                    match (t, b) {
+    (0..side / 2)
+        .map(|row| {
+            let spans: Vec<Span> = (0..side)
+                .map(|x| {
+                    let top = pixels[row * 2 * side + x];
+                    let bottom = pixels[(row * 2 + 1) * side + x];
+                    match (top, bottom) {
                         (None, None) => Span::styled(" ", Style::new().bg(bg)),
                         (Some(t), b) => Span::styled(
                             "▀",
-                            Style::new().fg((*t).into()).bg(b.map_or(bg, Color::from)),
+                            Style::new().fg(t.into()).bg(b.map_or(bg, Color::from)),
                         ),
                         (None, Some(b)) => Span::styled("▄", Style::new().fg(b.into()).bg(bg)),
                     }
                 })
-                .collect::<Vec<_>>();
+                .collect();
             Line::from(spans)
         })
         .collect()
@@ -61,9 +84,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logo_is_sixteen_by_eight() {
-        let lines = lines(None);
-        assert_eq!(lines.len(), 8);
-        assert!(lines.iter().all(|l| l.width() == 16));
+    fn half_block_sizes() {
+        let frame = &logo::frames()[0];
+        let big = lines(frame, 2, None);
+        assert_eq!(big.len(), 16);
+        assert!(big.iter().all(|l| l.width() == 32));
+        let small = lines(frame, 4, None);
+        assert_eq!(small.len(), 8);
+        assert!(small.iter().all(|l| l.width() == 16));
     }
 }
