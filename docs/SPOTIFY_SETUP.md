@@ -8,8 +8,9 @@
    (phone, speaker). Ember opens the desktop app for you when you press Play.
    - macOS: <https://www.spotify.com/download/>
    - Fedora: `flatpak install flathub com.spotify.Client`
-3. **Recommended: your own client ID** (below). Without one, Ember uses a
-   client ID shared with other apps, and Spotify may answer "slow down".
+3. **Your own client ID** (below). Without one, Ember uses a client ID shared
+   with many other apps, which Spotify rate-limits so heavily that sign-in
+   often fails with "slow down". Ember's first screen walks you through it.
 
 ## How sign-in works
 

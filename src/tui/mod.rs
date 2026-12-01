@@ -5,14 +5,22 @@
 //! the effects it asks for, and redraws only when something changed.
 
 mod app;
+mod art;
+mod bidi;
 mod color;
 mod input;
+mod kitty;
+mod logo;
+mod look;
 mod lyrics;
 mod media;
 mod palette;
 mod playback;
 mod theme;
 mod view;
+
+pub use bidi::BidiMode;
+pub use look::Look;
 
 use std::{
     io::{self, Write},
@@ -45,22 +53,42 @@ use crate::{
 /// How long to let the engine shut down cleanly when quitting.
 const QUIT_GRACE: Duration = Duration::from_millis(1500);
 
+/// How covers and the logo are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ImageMode {
+    /// Ask the terminal what it supports.
+    #[default]
+    Auto,
+    /// Kitty graphics (Ghostty, kitty, WezTerm).
+    Kitty,
+    Sixel,
+    Iterm2,
+    /// Coloured half blocks; works everywhere.
+    Blocks,
+    /// No covers.
+    Off,
+}
+
 /// How the player draws.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
-    /// Show album covers.
-    pub covers: bool,
+    pub images: ImageMode,
     /// Paint Ember's own background instead of keeping the terminal's.
     pub paint_background: bool,
     pub mouse: bool,
+    pub bidi: BidiMode,
+    /// A theme for this run only, instead of the saved one.
+    pub look: Option<Look>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            covers: true,
+            images: ImageMode::Auto,
             paint_background: true,
             mouse: true,
+            bidi: BidiMode::Auto,
+            look: None,
         }
     }
 }
@@ -72,6 +100,7 @@ pub fn run(config: AppConfig, options: Options) -> io::Result<()> {
         .thread_name("ember-ui")
         .enable_all()
         .build()?;
+    bidi::configure(options.bidi);
     let mut terminal = ratatui::init();
     if options.mouse {
         let _ = execute!(io::stdout(), EnableMouseCapture);
@@ -79,11 +108,7 @@ pub fn run(config: AppConfig, options: Options) -> io::Result<()> {
     let _ = execute!(io::stdout(), EnableBracketedPaste);
 
     // Ask the terminal which image protocol it speaks before reading input.
-    let picker = options.covers.then(|| {
-        Picker::from_query_stdio()
-            .inspect_err(|e| log::info!("terminal graphics query failed ({e}); using half blocks"))
-            .unwrap_or_else(|_| Picker::halfblocks())
-    });
+    let picker = make_picker(options.images);
 
     let result = runtime.block_on(event_loop(&mut terminal, config, options, picker));
 
@@ -102,9 +127,12 @@ async fn event_loop(
     picker: Option<Picker>,
 ) -> io::Result<()> {
     let custom_client_id = config.uses_custom_client_id();
+    let theme_file = config.paths.theme_file();
     let (engine, mut engine_events) = engine::spawn(config);
     let (loaded_tx, mut loaded_rx) = mpsc::unbounded_channel();
-    let media = Media::new(loaded_tx, picker);
+    // Ghostty and kitty inflate compressed images; others may not.
+    let compress = speaks_kitty_graphics(&|name: &str| std::env::var(name).ok());
+    let media = Media::new(loaded_tx, picker, compress);
     if let Some(protocol) = media.graphics_protocol() {
         log::info!("drawing covers with the {protocol} graphics protocol");
     }
@@ -113,7 +141,13 @@ async fn event_loop(
         media.covers_enabled(),
         options.paint_background,
     );
+    app.look = options.look.unwrap_or_else(|| Look::load(&theme_file));
+    app.graphics = media.graphics_protocol().is_some();
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
+    app.logo_animated = !app.cover_blocks_overlays;
+    let logo_background = options
+        .paint_background
+        .then(|| theme::Theme::new(theme::DEFAULT_ACCENT, true).base());
     let mut input = EventStream::new();
 
     loop {
@@ -121,8 +155,14 @@ async fn event_loop(
         // screen; ratatui only sends the cells that differ.
         let now = Instant::now();
         terminal.draw(|frame| view::draw(frame, &mut app, now))?;
-        if let Some((url, cover, size)) = app.wanted_encoding() {
-            media.encode_cover(url, cover, size);
+        if let Some(job) = app.wanted_encoding() {
+            media.encode_cover(job.url, job.cover, job.size, job.from);
+        }
+        for job in app.wanted_art() {
+            media.encode_art(job);
+        }
+        if let Some(size) = app.wanted_logo_encoding() {
+            media.encode_logo(size, logo_background, app.logo_animated);
         }
 
         let wake = app.next_wake(now);
@@ -157,7 +197,17 @@ async fn event_loop(
                 Effect::SetTitle(title) => {
                     let _ = execute!(io::stdout(), SetTitle(title));
                 }
+                Effect::SaveLook(look) => {
+                    let path = theme_file.clone();
+                    tokio::task::spawn_blocking(move || look.save(&path));
+                }
             }
+        }
+        // Free the terminal's copies of images Ember no longer shows.
+        let freed = kitty::take_freed();
+        if !freed.is_empty() {
+            let mut out = io::stdout();
+            let _ = out.write_all(freed.as_bytes()).and_then(|()| out.flush());
         }
         if app.quitting() {
             break;
@@ -175,9 +225,117 @@ async fn event_loop(
     Ok(())
 }
 
-/// Copy with the OSC 52 escape sequence, which works over SSH too.
+/// The image renderer for `mode`. `None` turns covers off.
+///
+/// Terminals that are known from their environment (Ghostty, kitty, WezTerm,
+/// iTerm2, foot) are set up without querying, because the query reads stdin
+/// on a background thread that can swallow the first key press when a
+/// terminal doesn't answer. Unknown terminals are asked.
+fn make_picker(mode: ImageMode) -> Option<Picker> {
+    use ratatui_image::picker::ProtocolType;
+    let wanted = match mode {
+        ImageMode::Off => return None,
+        ImageMode::Blocks => return Some(Picker::halfblocks()),
+        ImageMode::Kitty => Some(ProtocolType::Kitty),
+        ImageMode::Sixel => Some(ProtocolType::Sixel),
+        ImageMode::Iterm2 => Some(ProtocolType::Iterm2),
+        ImageMode::Auto => {
+            let in_tmux = std::env::var_os("TMUX").is_some();
+            (!in_tmux)
+                .then(|| known_protocol(|k| std::env::var(k).ok()))
+                .flatten()
+        }
+    };
+    let picker = match wanted {
+        Some(protocol) => {
+            #[allow(deprecated)] // The replacement always queries stdin.
+            let mut picker = Picker::from_fontsize(font_size());
+            picker.set_protocol_type(protocol);
+            picker
+        }
+        None => Picker::from_query_stdio()
+            .inspect_err(|e| log::info!("terminal graphics query failed: {e}"))
+            .unwrap_or_else(|_| Picker::halfblocks()),
+    };
+    log::info!(
+        "image protocol: {:?}, font {:?}",
+        picker.protocol_type(),
+        picker.font_size()
+    );
+    Some(picker)
+}
+
+/// The image protocol a terminal is known to support, from its environment.
+fn known_protocol(
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<ratatui_image::picker::ProtocolType> {
+    use ratatui_image::picker::ProtocolType;
+    let term = var("TERM").unwrap_or_default();
+    let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    if speaks_kitty_graphics(&var) {
+        Some(ProtocolType::Kitty)
+    } else if program == "iterm.app" || program == "wezterm" || var("WEZTERM_EXECUTABLE").is_some()
+    {
+        Some(ProtocolType::Iterm2)
+    } else if term.starts_with("foot") {
+        Some(ProtocolType::Sixel)
+    } else {
+        None
+    }
+}
+
+/// The cell size in pixels, from the terminal's reported window size.
+fn font_size() -> ratatui_image::FontSize {
+    match crossterm::terminal::window_size() {
+        Ok(w) if w.columns > 0 && w.rows > 0 && w.width > 0 && w.height > 0 => {
+            ratatui_image::FontSize::new((w.width / w.columns).max(1), (w.height / w.rows).max(1))
+        }
+        // Typical cell proportions when the terminal doesn't say.
+        _ => ratatui_image::FontSize::new(10, 20),
+    }
+}
+
+/// Whether the environment names a terminal with kitty graphics.
+fn speaks_kitty_graphics(var: &impl Fn(&str) -> Option<String>) -> bool {
+    let term = var("TERM").unwrap_or_default();
+    let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    term.contains("ghostty")
+        || term.contains("kitty")
+        || program == "ghostty"
+        || program == "kitty"
+        || var("GHOSTTY_RESOURCES_DIR").is_some()
+        || var("KITTY_WINDOW_ID").is_some()
+}
+
+/// Copy to the clipboard: with the system tool when there is one (pbcopy,
+/// wl-copy, xclip), and always with the OSC 52 escape sequence, which also
+/// works over SSH.
 fn copy_to_clipboard(text: &str) {
     use base64::Engine as _;
+    let owned = text.to_owned();
+    std::thread::spawn(move || {
+        let tools: &[(&str, &[&str])] = &[
+            ("pbcopy", &[]),
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+        ];
+        for (tool, args) in tools {
+            let child = std::process::Command::new(tool)
+                .args(*args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(mut child) = child {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(owned.as_bytes());
+                }
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return;
+                }
+            }
+        }
+    });
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     let mut out = io::stdout();
     let _ = write!(out, "\x1b]52;c;{encoded}\x07");
@@ -188,5 +346,58 @@ async fn sleep_opt(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline.into()).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logo_encodes_for_kitty_graphics() {
+        use ratatui::layout::Size;
+        use ratatui_image::{Resize, picker::ProtocolType};
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ProtocolType::Kitty);
+        let size = Size::new(32, 16);
+        let protocol = picker
+            .new_protocol(
+                logo::image(&logo::frames()[0], None),
+                size,
+                Resize::Scale(Some(image::imageops::FilterType::Nearest)),
+            )
+            .expect("kitty encoding");
+        assert_eq!(protocol.size(), size);
+    }
+
+    #[test]
+    fn recognises_kitty_graphics_terminals() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(speaks_kitty_graphics(&env(&[("TERM", "xterm-ghostty")])));
+        assert!(speaks_kitty_graphics(&env(&[("TERM_PROGRAM", "ghostty")])));
+        assert!(speaks_kitty_graphics(&env(&[("TERM", "xterm-kitty")])));
+        assert!(!speaks_kitty_graphics(&env(&[("TERM", "xterm-256color")])));
+        assert!(!speaks_kitty_graphics(&env(&[])));
+        use ratatui_image::picker::ProtocolType;
+        assert_eq!(
+            known_protocol(env(&[("TERM_PROGRAM", "ghostty")])),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            known_protocol(env(&[("TERM_PROGRAM", "iTerm.app")])),
+            Some(ProtocolType::Iterm2)
+        );
+        assert_eq!(
+            known_protocol(env(&[("TERM", "foot")])),
+            Some(ProtocolType::Sixel)
+        );
+        assert_eq!(known_protocol(env(&[("TERM", "xterm-256color")])), None);
     }
 }

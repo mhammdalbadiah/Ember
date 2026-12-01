@@ -32,15 +32,40 @@ use crate::{
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Cmd>,
-    /// Don't show album covers.
+    /// Don't show album covers (same as `--images off`).
     #[arg(long, global = true)]
     pub no_covers: bool,
+    /// How to draw covers: auto, kitty (Ghostty, kitty, WezTerm), sixel,
+    /// iterm2, blocks or off. Also read from EMBER_IMAGES.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "EMBER_IMAGES",
+        default_value = "auto"
+    )]
+    pub images: tui::ImageMode,
     /// Keep the terminal's own background colour (for transparent terminals).
     #[arg(long, global = true)]
     pub transparent: bool,
     /// Don't capture the mouse (keeps the terminal's text selection).
     #[arg(long, global = true)]
     pub no_mouse: bool,
+    /// Right-to-left text (Arabic, Hebrew): auto, on or off. Auto lets Ember
+    /// lay it out, except in terminals that do it themselves (Konsole).
+    /// Also read from EMBER_BIDI.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "EMBER_BIDI",
+        default_value = "auto"
+    )]
+    pub bidi: tui::BidiMode,
+    /// Player theme for this run: flow, vinyl, wave or glass. Press t in
+    /// the player to pick one and keep it. Also read from EMBER_THEME.
+    #[arg(long, global = true, value_enum, env = "EMBER_THEME")]
+    pub theme: Option<tui::Look>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -106,9 +131,15 @@ pub fn main(config: AppConfig) -> ExitCode {
     let cli = Cli::parse();
     let Some(command) = cli.command else {
         let options = tui::Options {
-            covers: !cli.no_covers,
+            images: if cli.no_covers {
+                tui::ImageMode::Off
+            } else {
+                cli.images
+            },
             paint_background: !cli.transparent,
             mouse: !cli.no_mouse,
+            bidi: cli.bidi,
+            look: cli.theme,
         };
         return match tui::run(config, options) {
             Ok(()) => ExitCode::SUCCESS,
