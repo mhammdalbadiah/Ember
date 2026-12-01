@@ -59,8 +59,7 @@ impl ApiError {
                 .into(),
             Self::PremiumRequired => "Controlling playback needs a Spotify Premium account.".into(),
             Self::RateLimited(after) => format!(
-                "Spotify asked Ember to slow down. Trying again in {} s. Using your own \
-                 client ID avoids this (press i on the sign-in screen).",
+                "Spotify asked Ember to slow down. Trying again in {} s.",
                 after.as_secs().max(1)
             ),
             Self::Restricted(message) => format!("Spotify couldn't do that: {message}"),

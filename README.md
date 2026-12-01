@@ -42,10 +42,12 @@ which is why Ember doesn't play audio itself by default. See
   (Fedora: `flatpak install flathub com.spotify.Client`).
 - **A terminal with true colour.** Any modern one works. For pixel-perfect
   covers use kitty, WezTerm, Ghostty, foot or Konsole.
-- **Recommended: your own Spotify client ID.** Ember works without one, but
-  then it shares a client ID with other apps and Spotify may slow it down. It
-  takes two minutes, see [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md), then
-  press `i` on Ember's sign-in screen.
+- **Your own Spotify client ID (free, about two minutes, once).** Ember walks
+  you through it on its first screen: `o` opens the Spotify developer
+  dashboard, `c` copies the redirect URI, `i` pastes the client ID. Without
+  one Ember falls back to a client ID shared with many apps, which Spotify
+  rate-limits so heavily that sign-in often fails. Details:
+  [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
 
 ## Install
 
@@ -63,8 +65,13 @@ cargo install --git https://github.com/mhammdalbadiah/Ember --locked
 ember
 ```
 
-That puts `ember` in `~/.cargo/bin`. To update later, run the same
-`cargo install` command again. Rust 1.88 or newer is required.
+That puts `ember` in `~/.cargo/bin`. To update later, add `--force`:
+
+```sh
+cargo install --git https://github.com/mhammdalbadiah/Ember --locked --force && ember --version
+```
+
+The welcome screen shows the version in the top-right corner too. Rust 1.88 or newer is required.
 
 macOS: install the Xcode command line tools (`xcode-select --install`), then
 the same two `curl`/`cargo` commands.

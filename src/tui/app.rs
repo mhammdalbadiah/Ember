@@ -25,7 +25,7 @@ use super::{
     theme::{AccentFade, DEFAULT_ACCENT, Theme},
 };
 use crate::{
-    config::is_valid_client_id,
+    config::{DASHBOARD_URL, is_valid_client_id, redirect_uri},
     engine::{
         CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, TrackInfo, volume,
     },
@@ -554,11 +554,31 @@ impl App {
                 self.sign_in_error = None;
                 self.command(Command::SignIn);
             }
-            (ConnectionState::SignedOut { .. }, KeyCode::Char('i')) => {
+            (
+                ConnectionState::SignedOut { .. }
+                | ConnectionState::Failed { .. }
+                | ConnectionState::Reconnecting { .. },
+                KeyCode::Char('i'),
+            ) => {
                 self.overlay = Some(Overlay::ClientId {
                     input: Input::default(),
                     error: None,
                 });
+            }
+            (
+                ConnectionState::SignedOut { .. }
+                | ConnectionState::Failed { .. }
+                | ConnectionState::Reconnecting { .. },
+                KeyCode::Char('o'),
+            ) => self.effects.push(Effect::OpenUrl(DASHBOARD_URL.into())),
+            (
+                ConnectionState::SignedOut { .. }
+                | ConnectionState::Failed { .. }
+                | ConnectionState::Reconnecting { .. },
+                KeyCode::Char('c'),
+            ) => {
+                self.effects.push(Effect::Copy(redirect_uri()));
+                self.info("Redirect URI copied.".into(), Instant::now());
             }
             (
                 ConnectionState::WaitingForBrowser { url, .. },

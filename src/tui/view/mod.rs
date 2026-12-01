@@ -86,7 +86,12 @@ fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Ins
             ),
             theme.fg(theme.warning),
         ));
-    } else if app.in_player() {
+    } else if !app.in_player() {
+        right.push(Span::styled(
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            theme.fg(theme.muted),
+        ));
+    } else {
         if let Some(device) = app.devices.iter().find(|d| d.is_active) {
             right.push(Span::styled("▸ ", theme.fg(theme.accent)));
             right.push(Span::styled(device.name.clone(), theme.fg(theme.subtle)));
@@ -122,6 +127,13 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         ]
     } else {
         match app.connection {
+            ConnectionState::SignedOut { .. } if !app.custom_client_id => &[
+                ("o", "dashboard"),
+                ("c", "copy redirect URI"),
+                ("i", "paste client ID"),
+                ("enter", "sign in"),
+                ("q", "quit"),
+            ],
             ConnectionState::SignedOut { .. } => {
                 &[("enter", "sign in"), ("i", "client ID"), ("q", "quit")]
             }
@@ -131,7 +143,16 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 ("esc", "cancel"),
                 ("q", "quit"),
             ],
-            ConnectionState::Failed { .. } => &[("r", "retry"), ("x", "sign out"), ("q", "quit")],
+            ConnectionState::Failed { .. } => &[
+                ("r", "retry"),
+                ("i", "client ID"),
+                ("o", "dashboard"),
+                ("x", "sign out"),
+                ("q", "quit"),
+            ],
+            ConnectionState::Reconnecting { .. } => {
+                &[("r", "retry now"), ("i", "client ID"), ("q", "quit")]
+            }
             _ => &[("q", "quit")],
         }
     };

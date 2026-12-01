@@ -300,7 +300,17 @@ async fn exchange_code(
         ("client_id", settings.client_id.as_str()),
         ("code_verifier", pkce.verifier.as_str()),
     ];
-    post_token(http, TOKEN_URL, &form).await
+    post_token(http, &token_url(), &form).await
+}
+
+/// Spotify's token endpoint. Debug builds can point it at a local mock
+/// (with `EMBER_DEV_API_BASE`, like the Web API) to test sign-in end to end.
+fn token_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(base) = std::env::var("EMBER_DEV_API_BASE") {
+        return format!("{base}/api/token");
+    }
+    TOKEN_URL.to_owned()
 }
 
 fn page_html(title: &str, message: &str) -> String {
