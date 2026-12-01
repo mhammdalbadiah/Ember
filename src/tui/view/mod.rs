@@ -126,13 +126,16 @@ fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Ins
     } else {
         if let Some(device) = app.devices.iter().find(|d| d.is_active) {
             right.push(Span::styled("▸ ", theme.fg(theme.accent)));
-            right.push(Span::styled(device.name.clone(), theme.fg(theme.subtle)));
+            right.push(Span::styled(
+                widgets::fit(&device.name, 40),
+                theme.fg(theme.subtle),
+            ));
         }
         if let Some(user) = &app.username {
             if !right.is_empty() {
                 right.push(Span::styled("  ·  ", theme.fg(theme.border)));
             }
-            right.push(Span::styled(user.clone(), theme.fg(theme.muted)));
+            right.push(Span::styled(widgets::fit(user, 30), theme.fg(theme.muted)));
         }
     }
     frame.render_widget(

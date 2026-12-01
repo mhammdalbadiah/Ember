@@ -121,7 +121,10 @@ pub fn draw(
                         let marker = if d.is_active { "● " } else { "  " };
                         let line = Line::from(vec![
                             Span::styled(marker, theme.fg(theme.accent)),
-                            Span::styled(d.name.clone(), widgets::bold().fg(theme.text.into())),
+                            Span::styled(
+                                widgets::fit(&d.name, 36),
+                                widgets::bold().fg(theme.text.into()),
+                            ),
                             Span::styled(format!("  {}", d.kind), theme.fg(theme.muted)),
                         ]);
                         selectable(theme, line, i == *selected, list.width)

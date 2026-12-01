@@ -856,6 +856,10 @@ impl Engine {
             && self.snapshot.track_uri.as_deref() != Some(item.uri.as_str())
         {
             self.snapshot.track_uri = Some(item.uri.clone());
+            // Always follow a new track with its play state: the UI may be
+            // showing "loading" after choosing something to play, and the
+            // state might not change (playing before, playing now).
+            self.snapshot.status_sent = false;
             self.emit(Event::Playback(PlaybackUpdate::Track(item.track_info())));
         }
 

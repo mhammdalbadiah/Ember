@@ -206,7 +206,8 @@ pub struct ArtJob {
     pub accent: Rgb,
 }
 
-/// Theme art kept at once; a record is 24 images, so few are kept.
+/// Theme art kept at once; a record is a couple of hundred images, so few
+/// are kept.
 const ART_CACHE: usize = 6;
 
 /// A cover to encode for the terminal.
@@ -1322,11 +1323,12 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
         || app.fade_in_level(now).is_some()
     {
         Duration::from_millis(33)
-    } else if playing && app.look == Look::Wave {
+    } else if app.look == Look::Wave && app.playback.is_moving() && app.in_player() {
         Duration::from_millis(50)
     } else if playing && app.look == Look::Vinyl && app.logo_animated {
-        // One frame of the record per tick.
-        Duration::from_millis(u64::from(super::art::VINYL_FRAME_MS))
+        // One frame of the record per tick, 24 a second.
+        let frame = super::art::VINYL_TURN_MS / super::art::VINYL_FRAMES as u32;
+        Duration::from_millis(u64::from(frame))
     } else if app.playback.is_playing() && app.overlay.is_none() {
         Duration::from_millis(100)
     } else {
