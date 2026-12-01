@@ -237,8 +237,41 @@ impl Media {
                 background,
                 accent,
             } = job;
+            if key.kind == ArtKind::Vinyl
+                && let Some(compress) = kitty
+            {
+                // Two layers: the still record once, sharp, and the label
+                // turning in its own small box of cells.
+                let font = picker.font_size();
+                let cells = (key.size.width, key.size.height);
+                let layers = art::vinyl_layers(
+                    &cover.image,
+                    background,
+                    accent,
+                    cells,
+                    (font.width, font.height),
+                    art::VINYL_FRAMES,
+                );
+                let (lw, lh) = layers.label_cells;
+                let label = Size::new(lw, lh);
+                let mut frames = vec![Picture::Kitty(KittyImage::new(
+                    &layers.disc,
+                    key.size,
+                    compress,
+                ))];
+                frames.extend(
+                    layers
+                        .label
+                        .iter()
+                        .map(|f| Picture::Kitty(KittyImage::new(f, label, compress))),
+                );
+                let _ = tx.send(Loaded::Art { key, frames });
+                return;
+            }
             let images = match key.kind {
-                ArtKind::Vinyl => art::vinyl_frames(&cover.image, background, accent),
+                ArtKind::Vinyl => {
+                    art::vinyl_frames(&cover.image, background, accent, art::VINYL_BLOCK_FRAMES)
+                }
                 ArtKind::Before | ArtKind::After => {
                     // The share of the cover that shows: cells are twice as
                     // tall as wide, so a square cover is 2h cells wide.

@@ -131,6 +131,12 @@ impl Playback {
         self.status == PlayStatus::Playing
     }
 
+    /// Whether moving visuals (Wave's bars) should move: playing, or a song
+    /// is on its way and nobody paused it.
+    pub fn is_moving(&self) -> bool {
+        self.track.is_some() && matches!(self.status, PlayStatus::Playing | PlayStatus::Loading)
+    }
+
     fn set_status(&mut self, status: PlayStatus, now: Instant) {
         // Freeze or restart the clock at the current position.
         let position = self.position(now);

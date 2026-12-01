@@ -20,6 +20,7 @@ use crate::{
         color::Rgb,
         look::Look,
         lyrics::Lyrics,
+        media::Picture,
         playback::{PlayStatus, format_time},
         theme::{self, Theme},
     },
@@ -332,8 +333,10 @@ fn draw_bars(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Insta
             .bytes()
             .fold(7u64, |h, b| h.wrapping_mul(31) ^ u64::from(b))
     });
-    let t = app.playback.position(now) as f32 / 1000.0;
-    let bars = art::wave_bars(count, t, seed, app.playback.is_playing());
+    // The clock, not the song's position: the bars keep moving while the
+    // position is still on its way from Spotify.
+    let t = now.duration_since(app.started).as_secs_f32();
+    let bars = art::wave_bars(count, t, seed, app.playback.is_moving());
     let rows = area.height;
     let buf = frame.buffer_mut();
     for (i, level) in bars.iter().enumerate() {
@@ -405,26 +408,48 @@ fn draw_vinyl(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
         return draw_cover(frame, app, theme, area, now);
     };
     let hidden = app.overlay.is_some() && app.cover_blocks_overlays;
-    // Sixel and iTerm2 resend the whole picture for every frame: the record
-    // stays still there.
-    let index = if app.logo_animated {
-        art::vinyl_frame(app.playback.position(now))
-    } else {
-        0
-    };
-    if let Some(frames) = app.art(ArtKey {
+    let position = app.playback.position(now);
+    let animated = app.logo_animated;
+    let Some(frames) = app.art(ArtKey {
         url,
         size,
         kind: ArtKind::Vinyl,
-    }) && let Some(protocol) = frames.get(index).or_else(|| frames.first())
-    {
-        if !hidden {
-            let ps = protocol.size();
-            frame.render_widget(protocol, widgets::centered(slot, ps.width, ps.height));
-        }
-        return slot;
+    }) else {
+        return draw_cover(frame, app, theme, area, now);
+    };
+    if !hidden {
+        draw_record(frame, frames, slot, animated.then_some(position));
     }
-    draw_cover(frame, app, theme, area, now)
+    slot
+}
+
+/// The record's frames in `slot`, turned to `position` (still when `None`).
+///
+/// With kitty graphics the first frame is the whole record, still, and
+/// the rest are its label turning, drawn over the middle cells; otherwise
+/// every frame is the whole record.
+fn draw_record(frame: &mut Frame, frames: &[Picture], slot: Rect, position: Option<u32>) {
+    let Some(first) = frames.first() else {
+        return;
+    };
+    let layered = frames.len() > 1 && frames[1].size() != first.size();
+    let place = |p: &Picture| {
+        let size = p.size();
+        widgets::centered(slot, size.width, size.height)
+    };
+    if layered {
+        frame.render_widget(first, place(first));
+        let labels = &frames[1..];
+        let index = position.map_or(0, |p| art::vinyl_frame(p, labels.len()));
+        if let Some(label) = labels.get(index) {
+            frame.render_widget(label, place(label));
+        }
+    } else {
+        let index = position.map_or(0, |p| art::vinyl_frame(p, frames.len()));
+        if let Some(picture) = frames.get(index) {
+            frame.render_widget(picture, place(picture));
+        }
+    }
 }
 
 fn draw_idle(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
@@ -731,23 +756,35 @@ fn draw_lyrics(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Ins
             let position = app.playback.position(now).saturating_add(250);
             let current = Lyrics::current_line(text, position);
             let height = area.height as usize;
-            let focus_row = height * 2 / 5;
+            // A blank row between lines when there's room: easier to read.
+            let gap = if height >= 16 { 2 } else { 1 };
+            let focus_row = height * 2 / 5 / gap;
             let first = current.unwrap_or(0) as isize - focus_row as isize;
             (0..height as isize)
                 .map(|row| {
-                    let index = first + row;
+                    if !(row as usize).is_multiple_of(gap) {
+                        return Line::default();
+                    }
+                    let index = first + row / gap as isize;
                     if index < 0 || index as usize >= text.len() {
                         return Line::default();
                     }
                     let index = index as usize;
                     let words = widgets::fit(&text[index].1, width);
                     match current {
-                        Some(c) if c == index => Line::styled(words, theme.accent_style()),
+                        // The line being sung: bright, bold and in the accent.
+                        Some(c) if c == index => Line::styled(
+                            words,
+                            theme
+                                .accent_style()
+                                .fg(theme.accent.mix(theme.text, 0.25).into()),
+                        ),
                         _ => {
                             let distance = current.map_or(index + 1, |c| c.abs_diff(index));
                             let past = current.is_some_and(|c| index < c);
-                            let fade = 0.25 + distance as f32 * 0.1 + if past { 0.15 } else { 0.0 };
-                            Line::styled(words, Style::new().fg(theme.faded(fade.min(0.82))))
+                            let fade =
+                                0.12 + distance as f32 * 0.09 + if past { 0.12 } else { 0.0 };
+                            Line::styled(words, Style::new().fg(theme.faded(fade.min(0.62))))
                         }
                     }
                 })

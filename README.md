@@ -11,11 +11,11 @@ A fast, beautiful Spotify player for your terminal, written in Rust.
   everywhere else.
 - **Four themes, four layouts** (press `t`): **Flow** centres the cover
   between the songs before and after, with lyrics below; **Vinyl** puts
-  your album on a slowly turning record on the right, lyrics on the left;
-  **Wave** sets the cover and song side by side on a stage above the
-  lyrics, with a warm glow and bars along the bottom; **Glass** lays frosted
-  panels over a blur of the album art. Switching themes or songs fades in
-  softly.
+  your album on a record turning slowly and smoothly on the right, lyrics
+  on the left; **Wave** sets the cover and song side by side on a stage
+  above the lyrics, with a warm glow and bars along the bottom; **Glass**
+  lays frosted panels over a blur of the album art. Switching themes or
+  songs fades in softly. See [Themes](#themes).
 - **Colours that follow the music.** The accent colour is taken from the
   cover (k-means clustering) and glides to the next one over a second and a
   half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`).
@@ -63,7 +63,23 @@ which is why Ember doesn't play audio itself by default. See
 
 ## Install
 
-Fedora (works in fish, bash and zsh):
+You need Rust 1.88 or newer. The commands below install it if you don't
+have it, then build Ember and put `ember` in `~/.cargo/bin`.
+
+### macOS (zsh, the default shell)
+
+```sh
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+cargo install --git https://github.com/mhammdalbadiah/Ember --locked
+ember
+```
+
+If `xcode-select` says the tools are already installed, carry on with the
+next line. Get the Spotify app from <https://www.spotify.com/download/>.
+
+### Fedora (fish, bash or zsh)
 
 ```sh
 sudo dnf install -y gcc git
@@ -77,21 +93,32 @@ cargo install --git https://github.com/mhammdalbadiah/Ember --locked
 ember
 ```
 
-That puts `ember` in `~/.cargo/bin`. To update later, add `--force`:
+Spotify for Fedora: `flatpak install flathub com.spotify.Client`.
+
+### Update
 
 ```sh
 cargo install --git https://github.com/mhammdalbadiah/Ember --locked --force && ember --version
 ```
 
-The welcome screen shows the version in the top-right corner too. Rust 1.88 or newer is required.
+The welcome screen shows the version in its top-right corner too.
 
-macOS: install the Xcode command line tools (`xcode-select --install`), then
-the same two `curl`/`cargo` commands.
+## First run: your own client ID
+
+Spotify needs every app to have a client ID. Ember's first screen walks you
+through making your own (free, about two minutes, once):
+
+1. Press `o` to open the Spotify developer dashboard and create an app.
+2. Press `c` to copy the redirect URI (`http://127.0.0.1:5588/login`) and
+   paste it into the app's settings. Tick **Web API**.
+3. Copy the app's **Client ID**, press `i` in Ember and paste it.
+4. Press `enter` to sign in. Your browser opens on Spotify's page; approve
+   Ember and switch back. You stay signed in between launches.
+
+There's no client secret and Ember never sees your password. Step-by-step
+details: [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
 
 ## Use
-
-The first time, press `enter` to sign in. Your browser opens on Spotify's
-page; approve Ember and switch back. You stay signed in between launches.
 
 | Key | Does |
 |---|---|
@@ -114,6 +141,44 @@ Options: `ember --transparent` keeps your terminal's background,
 `--no-covers` hides album art, `--no-mouse` keeps normal text selection,
 `--theme vinyl` picks a theme for one run, and `--bidi off` leaves
 right-to-left text to the terminal (Konsole is detected automatically).
+
+## Themes
+
+![The four themes: Flow, Vinyl, Wave and Glass](docs/themes.png)
+
+*Flow, Vinyl, Wave and Glass, here drawn with half blocks. In Ghostty and
+kitty the covers and the record are real pixels.*
+
+Press `t`, move with `↑` `↓` (or `1`–`4`) to preview, `enter` to keep the
+theme or `esc` to go back. Ember remembers your choice. The colours always
+come from the album art, whichever theme you pick.
+
+<img src="docs/vinyl.png" width="240" align="right" alt="The record in Vinyl, at full resolution">
+
+**Vinyl** in Ghostty and kitty is drawn at your screen's own resolution
+(sharp on Retina), and the label turns at 24 frames a second, one slow turn
+every 8 seconds. It follows the song, so it stops when you pause. The record
+is sent to the terminal during its first turn (about 25 MB, compressed);
+after that each frame is only a few kilobytes.
+
+**Wave**'s bars move to a steady beat while a song plays and rest when you
+pause. Spotify plays the sound, not Ember, and Spotify no longer shares
+audio analysis with new apps, so the bars are a lively pattern rather than
+a real spectrum.
+
+## Terminals
+
+| Terminal | Covers | Notes |
+|---|---|---|
+| Ghostty, kitty | real pixels (kitty graphics) | best: smooth record, cover fades; right-to-left text handled by Ember |
+| WezTerm, iTerm2 | real pixels (iTerm2 images) | the record stays still |
+| foot, Konsole | real pixels (sixel) | Konsole lays out right-to-left text itself |
+| anything else | half blocks | works everywhere with true colour |
+
+Ember recognises Ghostty, kitty, WezTerm, iTerm2 and foot from the
+environment; other terminals are asked what they support. Inside tmux, or
+if pictures look wrong, pick one yourself with `--images kitty`, `sixel`,
+`iterm2`, `blocks` or `off`.
 
 ### Commands
 
@@ -155,7 +220,7 @@ For more detail, start Ember with `RUST_LOG=ember=debug` in front (fish:
 | Couldn't find the Spotify app | Open Spotify (and sign in to it), then press play again. |
 | Spotify asked Ember to slow down | The shared client ID is busy. Add your own client ID (`i`). |
 | Can't reach Spotify | Check your connection. Ember reconnects automatically. |
-| Covers look blocky | Your terminal doesn't support images; try kitty, WezTerm or foot. |
+| Covers look blocky | Your terminal doesn't support images; try Ghostty, kitty, WezTerm or foot. |
 
 ## Project layout
 
