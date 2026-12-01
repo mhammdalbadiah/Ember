@@ -450,7 +450,9 @@ impl Engine {
                             self.load_deadline
                                 .get_or_insert(Instant::now() + LOAD_WATCHDOG);
                         }
-                        PlaybackUpdate::Volume(_) => {}
+                        PlaybackUpdate::Volume(_)
+                        | PlaybackUpdate::Position(_)
+                        | PlaybackUpdate::Modes { .. } => {}
                     }
                     self.emit(Event::Playback(update));
                 }
