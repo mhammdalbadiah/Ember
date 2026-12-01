@@ -196,38 +196,77 @@ async fn event_loop(
 }
 
 /// The image renderer for `mode`. `None` turns covers off.
+///
+/// Terminals that are known from their environment (Ghostty, kitty, WezTerm,
+/// iTerm2, foot) are set up without querying, because the query reads stdin
+/// on a background thread that can swallow the first key press when a
+/// terminal doesn't answer. Unknown terminals are asked.
 fn make_picker(mode: ImageMode) -> Option<Picker> {
     use ratatui_image::picker::ProtocolType;
-    let forced = match mode {
+    let wanted = match mode {
         ImageMode::Off => return None,
         ImageMode::Blocks => return Some(Picker::halfblocks()),
-        ImageMode::Auto => None,
         ImageMode::Kitty => Some(ProtocolType::Kitty),
         ImageMode::Sixel => Some(ProtocolType::Sixel),
         ImageMode::Iterm2 => Some(ProtocolType::Iterm2),
-    };
-    let mut picker = Picker::from_query_stdio()
-        .inspect_err(|e| log::info!("terminal graphics query failed: {e}"))
-        .unwrap_or_else(|_| Picker::halfblocks());
-    match forced {
-        Some(protocol) => picker.set_protocol_type(protocol),
-        // The query can miss on a busy or remote terminal; Ghostty and kitty
-        // always speak kitty graphics, so trust their environment.
-        None if picker.protocol_type() == ProtocolType::Halfblocks
-            && std::env::var_os("TMUX").is_none()
-            && speaks_kitty_graphics(|k| std::env::var(k).ok()) =>
-        {
-            log::info!("terminal query found no graphics; using kitty graphics for this terminal");
-            picker.set_protocol_type(ProtocolType::Kitty);
+        ImageMode::Auto => {
+            let in_tmux = std::env::var_os("TMUX").is_some();
+            (!in_tmux)
+                .then(|| known_protocol(|k| std::env::var(k).ok()))
+                .flatten()
         }
-        None => {}
-    }
-    log::info!("image protocol: {:?}", picker.protocol_type());
+    };
+    let picker = match wanted {
+        Some(protocol) => {
+            #[allow(deprecated)] // The replacement always queries stdin.
+            let mut picker = Picker::from_fontsize(font_size());
+            picker.set_protocol_type(protocol);
+            picker
+        }
+        None => Picker::from_query_stdio()
+            .inspect_err(|e| log::info!("terminal graphics query failed: {e}"))
+            .unwrap_or_else(|_| Picker::halfblocks()),
+    };
+    log::info!(
+        "image protocol: {:?}, font {:?}",
+        picker.protocol_type(),
+        picker.font_size()
+    );
     Some(picker)
 }
 
+/// The image protocol a terminal is known to support, from its environment.
+fn known_protocol(
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<ratatui_image::picker::ProtocolType> {
+    use ratatui_image::picker::ProtocolType;
+    let term = var("TERM").unwrap_or_default();
+    let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    if speaks_kitty_graphics(&var) {
+        Some(ProtocolType::Kitty)
+    } else if program == "iterm.app" || program == "wezterm" || var("WEZTERM_EXECUTABLE").is_some()
+    {
+        Some(ProtocolType::Iterm2)
+    } else if term.starts_with("foot") {
+        Some(ProtocolType::Sixel)
+    } else {
+        None
+    }
+}
+
+/// The cell size in pixels, from the terminal's reported window size.
+fn font_size() -> ratatui_image::FontSize {
+    match crossterm::terminal::window_size() {
+        Ok(w) if w.columns > 0 && w.rows > 0 && w.width > 0 && w.height > 0 => {
+            ratatui_image::FontSize::new((w.width / w.columns).max(1), (w.height / w.rows).max(1))
+        }
+        // Typical cell proportions when the terminal doesn't say.
+        _ => ratatui_image::FontSize::new(10, 20),
+    }
+}
+
 /// Whether the environment names a terminal with kitty graphics.
-fn speaks_kitty_graphics(var: impl Fn(&str) -> Option<String>) -> bool {
+fn speaks_kitty_graphics(var: &impl Fn(&str) -> Option<String>) -> bool {
     let term = var("TERM").unwrap_or_default();
     let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
     term.contains("ghostty")
@@ -238,9 +277,35 @@ fn speaks_kitty_graphics(var: impl Fn(&str) -> Option<String>) -> bool {
         || var("KITTY_WINDOW_ID").is_some()
 }
 
-/// Copy with the OSC 52 escape sequence, which works over SSH too.
+/// Copy to the clipboard: with the system tool when there is one (pbcopy,
+/// wl-copy, xclip), and always with the OSC 52 escape sequence, which also
+/// works over SSH.
 fn copy_to_clipboard(text: &str) {
     use base64::Engine as _;
+    let owned = text.to_owned();
+    std::thread::spawn(move || {
+        let tools: &[(&str, &[&str])] = &[
+            ("pbcopy", &[]),
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+        ];
+        for (tool, args) in tools {
+            let child = std::process::Command::new(tool)
+                .args(*args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(mut child) = child {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(owned.as_bytes());
+                }
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return;
+                }
+            }
+        }
+    });
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     let mut out = io::stdout();
     let _ = write!(out, "\x1b]52;c;{encoded}\x07");
@@ -285,10 +350,24 @@ mod tests {
                     .map(|(_, v)| v.to_string())
             }
         };
-        assert!(speaks_kitty_graphics(env(&[("TERM", "xterm-ghostty")])));
-        assert!(speaks_kitty_graphics(env(&[("TERM_PROGRAM", "ghostty")])));
-        assert!(speaks_kitty_graphics(env(&[("TERM", "xterm-kitty")])));
-        assert!(!speaks_kitty_graphics(env(&[("TERM", "xterm-256color")])));
-        assert!(!speaks_kitty_graphics(env(&[])));
+        assert!(speaks_kitty_graphics(&env(&[("TERM", "xterm-ghostty")])));
+        assert!(speaks_kitty_graphics(&env(&[("TERM_PROGRAM", "ghostty")])));
+        assert!(speaks_kitty_graphics(&env(&[("TERM", "xterm-kitty")])));
+        assert!(!speaks_kitty_graphics(&env(&[("TERM", "xterm-256color")])));
+        assert!(!speaks_kitty_graphics(&env(&[])));
+        use ratatui_image::picker::ProtocolType;
+        assert_eq!(
+            known_protocol(env(&[("TERM_PROGRAM", "ghostty")])),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            known_protocol(env(&[("TERM_PROGRAM", "iTerm.app")])),
+            Some(ProtocolType::Iterm2)
+        );
+        assert_eq!(
+            known_protocol(env(&[("TERM", "foot")])),
+            Some(ProtocolType::Sixel)
+        );
+        assert_eq!(known_protocol(env(&[("TERM", "xterm-256color")])), None);
     }
 }

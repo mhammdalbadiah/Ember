@@ -26,9 +26,12 @@ use crate::{
     },
 };
 
-const POLL_PLAYING: Duration = Duration::from_millis(1000);
-const POLL_IDLE: Duration = Duration::from_secs(3);
-const DEVICE_REFRESH: Duration = Duration::from_secs(10);
+// Spotify rate-limits per client ID over a rolling window. The player
+// extrapolates progress between polls and polls again right when a track
+// ends, so a calm pace costs nothing visible.
+const POLL_PLAYING: Duration = Duration::from_secs(2);
+const POLL_IDLE: Duration = Duration::from_secs(5);
+const DEVICE_REFRESH: Duration = Duration::from_secs(30);
 /// Check the result of a command this soon after it succeeds.
 const CONFIRM_DELAY: Duration = Duration::from_millis(300);
 /// Ignore polled play state and volume this long after the user changes them,
@@ -401,6 +404,7 @@ impl Engine {
     async fn set_client_id(&mut self, id: String) {
         let id = id.trim().to_owned();
         let path = self.config.paths.client_id_file();
+        let previous = self.config.client_id.clone();
         if id.is_empty() {
             let _ = tokio::fs::remove_file(&path).await;
             self.config.client_id = DEFAULT_CLIENT_ID.to_owned();
@@ -419,13 +423,15 @@ impl Engine {
         self.emit(Event::ClientId {
             custom: self.config.uses_custom_client_id(),
         });
-        // A sign-in made with another client ID can't be refreshed with this one.
-        if self.api.is_some() {
-            token::delete(&self.config.paths.token_file()).await;
-            self.disconnect(Some("Client ID changed. Please sign in again.".into()));
-        } else {
-            self.notice("Client ID saved. Sign in to use it.");
+        if self.config.client_id == previous {
+            self.notice("Client ID saved.");
+            return;
         }
+        // A sign-in belongs to the client ID it was made with, so start over,
+        // even mid-retry.
+        token::delete(&self.config.paths.token_file()).await;
+        self.disconnect(None);
+        self.notice("Client ID saved. Press enter to sign in.");
     }
 
     // ---- sign-in and connection ----------------------------------------
@@ -638,7 +644,10 @@ impl Engine {
             }
             Err(e) => {
                 log::warn!("connecting failed: {e}");
-                self.schedule_retry(&e);
+                match connect_failure(&e, self.config.uses_custom_client_id()) {
+                    Some(message) => self.emit_state(ConnectionState::Failed { message }),
+                    None => self.schedule_retry(&e),
+                }
             }
         }
     }
@@ -935,6 +944,32 @@ async fn find_or_open_device(
     Err(ApiError::NoDevice)
 }
 
+/// Connection errors that retrying won't fix, with what to do instead.
+fn connect_failure(error: &ApiError, custom_client_id: bool) -> Option<String> {
+    match error {
+        // The shared client ID is rate-limited for everyone using it; waiting
+        // rarely helps.
+        ApiError::RateLimited(_) if !custom_client_id => Some(
+            "Spotify is limiting the shared client ID that Ember signs in with, so it can't \
+             connect right now. Set up your own free client ID (press i): it takes about two \
+             minutes and fixes this for good."
+                .into(),
+        ),
+        ApiError::Restricted(_) | ApiError::Http { status: 403, .. } => Some(
+            "Spotify refused this account for your client ID. In the Spotify developer \
+             dashboard, open your app, go to User Management and add the email of your \
+             Spotify account. Then press r."
+                .into(),
+        ),
+        ApiError::PremiumRequired => Some(ApiError::PremiumRequired.user_message()),
+        ApiError::Http { status, .. } if (400..500).contains(status) => Some(format!(
+            "Spotify rejected Ember's sign-in (HTTP {status}). Press x to sign out and sign in \
+             again. If it keeps happening, check your client ID (press i)."
+        )),
+        _ => None,
+    }
+}
+
 /// Tracks and episodes play on their own; anything else is a context.
 fn play_target(uri: &str) -> PlayTarget {
     if uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:") {
@@ -972,6 +1007,27 @@ async fn sleep_opt(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connect_failures_that_need_the_user() {
+        let limited = ApiError::RateLimited(Duration::from_secs(30));
+        assert!(
+            connect_failure(&limited, false)
+                .unwrap()
+                .contains("press i")
+        );
+        assert_eq!(connect_failure(&limited, true), None, "own ID: just retry");
+        let refused = ApiError::Http {
+            status: 403,
+            message: "user not registered".into(),
+        };
+        assert!(
+            connect_failure(&refused, true)
+                .unwrap()
+                .contains("User Management")
+        );
+        assert_eq!(connect_failure(&ApiError::Network("x".into()), false), None);
+    }
 
     #[test]
     fn backoff_grows_then_caps() {

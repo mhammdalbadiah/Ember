@@ -12,6 +12,7 @@ use ratatui::{
 
 use super::{logo, widgets};
 use crate::{
+    config::redirect_uri,
     engine::ConnectionState,
     tui::{app::App, theme::Theme},
 };
@@ -60,13 +61,26 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
                 ));
                 lines.push(Line::default());
             }
-            lines.push(button("enter", "Sign in with Spotify"));
-            lines.push(Line::default());
-            lines.push(subtle(
-                "Ember controls the Spotify app on this computer or any",
-            ));
-            lines.push(subtle("of your devices. A Premium account is required."));
-            lines.push(Line::default());
+            if !app.custom_client_id {
+                setup_steps(&mut lines, theme);
+                lines.push(Line::default());
+                lines.push(Line::from(vec![
+                    Span::styled("No time now? ", theme.fg(theme.muted)),
+                    Span::styled("enter", theme.fg(theme.accent)),
+                    Span::styled(
+                        " tries the shared client ID, which Spotify often rate-limits.",
+                        theme.fg(theme.muted),
+                    ),
+                ]));
+            } else {
+                lines.push(button("enter", "Sign in with Spotify"));
+                lines.push(Line::default());
+                lines.push(subtle(
+                    "Ember controls the Spotify app on this computer or any",
+                ));
+                lines.push(subtle("of your devices. A Premium account is required."));
+                lines.push(Line::default());
+            }
             let id = if app.custom_client_id {
                 Line::from(vec![
                     Span::styled("✓ ", theme.fg(theme.accent)),
@@ -74,13 +88,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
                     Span::styled("   i to change", theme.fg(theme.muted)),
                 ])
             } else {
-                Line::from(vec![
-                    Span::styled("Tip: ", theme.fg(theme.warning)),
-                    Span::styled(
-                        "press i to use your own client ID (avoids rate limits).",
-                        theme.fg(theme.muted),
-                    ),
-                ])
+                Line::default()
             };
             lines.push(id);
         }
@@ -119,6 +127,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             lines.push(subtle(&format!(
                 "Trying again in {retry_in_secs} s. Press r to try now."
             )));
+        }
+        ConnectionState::Failed { message } if message.contains("press i") => {
+            lines.push(Line::styled(
+                "Spotify is rate-limiting the shared client ID",
+                Style::new()
+                    .fg(theme.warning.into())
+                    .add_modifier(Modifier::BOLD),
+            ));
+            lines.push(Line::default());
+            setup_steps(&mut lines, theme);
         }
         ConnectionState::Failed { message } => {
             lines.push(Line::styled(
@@ -159,4 +177,46 @@ fn wrapped_height(lines: &[Line], width: u16) -> u16 {
         .iter()
         .map(|l| l.width().div_ceil(width).max(1) as u16)
         .sum()
+}
+
+/// The one-time client ID setup, step by step, with the keys that help.
+fn setup_steps(lines: &mut Vec<Line<'static>>, theme: &Theme) {
+    let step = |n: &str, text: &str, key: &str, action: &str| {
+        Line::from(vec![
+            Span::styled(format!("{n}  "), theme.accent_style()),
+            Span::styled(text.to_owned(), theme.fg(theme.text)),
+            Span::styled(format!("   {key}"), theme.accent_style()),
+            Span::styled(format!(" {action}"), theme.fg(theme.muted)),
+        ])
+    };
+    let note = |text: String| Line::styled(text, theme.fg(theme.subtle));
+    lines.push(Line::styled(
+        "One-time setup: your own Spotify client ID (about 2 minutes)",
+        widgets::bold().fg(theme.text.into()),
+    ));
+    lines.push(Line::default());
+    lines.push(step(
+        "1",
+        "Log in to the Spotify developer dashboard",
+        "o",
+        "opens it",
+    ));
+    lines.push(step(
+        "2",
+        "Create app, name it Ember, Redirect URI:",
+        "c",
+        "copies it",
+    ));
+    lines.push(Line::styled(redirect_uri(), theme.accent_style()));
+    lines.push(note("Tick \"Web API\", agree to the terms, Save.".into()));
+    lines.push(step(
+        "3",
+        "Open the app's Settings, copy the Client ID",
+        "i",
+        "paste it",
+    ));
+    lines.push(note(
+        "Under User Management, add the email of your Spotify account.".into(),
+    ));
+    lines.push(step("4", "Sign in", "enter", "opens Spotify"));
 }

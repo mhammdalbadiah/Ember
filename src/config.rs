@@ -25,6 +25,14 @@ pub const CLIENT_ID_ENV: &str = "EMBER_SPOTIFY_CLIENT_ID";
 /// have exactly this URI registered in the Spotify developer dashboard.
 pub const REDIRECT_PORT: u16 = 5588;
 
+/// Where to create a Spotify app for a client ID of one's own.
+pub const DASHBOARD_URL: &str = "https://developer.spotify.com/dashboard";
+
+/// The redirect URI a custom client ID must have registered.
+pub fn redirect_uri() -> String {
+    format!("http://127.0.0.1:{REDIRECT_PORT}/login")
+}
+
 /// Name shown for Ember in the "Connect to a device" list of other Spotify apps.
 pub const DEVICE_NAME: &str = "Ember";
 
