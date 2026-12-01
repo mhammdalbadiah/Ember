@@ -9,10 +9,13 @@ A fast, beautiful Spotify player for your terminal, written in Rust.
 - **Album art in the terminal.** Real pixels in kitty, WezTerm, Ghostty, foot,
   Konsole and iTerm2 (kitty, sixel or iTerm2 protocols); crisp half blocks
   everywhere else.
-- **Four themes** (press `t`): **Flow** shows the cover between the songs
-  before and after, **Vinyl** puts your album on a record spinning at
-  33⅓ RPM, **Wave** adds a warm glow and bars that move to the beat, and
-  **Glass** lays frosted panels over a blur of the album art.
+- **Four themes, four layouts** (press `t`): **Flow** centres the cover
+  between the songs before and after, with lyrics below; **Vinyl** puts
+  your album on a slowly turning record on the right, lyrics on the left;
+  **Wave** sets the cover and song side by side on a stage above the
+  lyrics, with a warm glow and bars along the bottom; **Glass** lays frosted
+  panels over a blur of the album art. Switching themes or songs fades in
+  softly.
 - **Colours that follow the music.** The accent colour is taken from the
   cover (k-means clustering) and glides to the next one over a second and a
   half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`).

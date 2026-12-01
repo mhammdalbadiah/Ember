@@ -9,11 +9,12 @@ use image::{DynamicImage, Rgba, RgbaImage, imageops::FilterType};
 use super::color::Rgb;
 
 /// Frames in one turn of the record.
-pub const VINYL_FRAMES: usize = 24;
-/// How long each frame shows: 24 frames a turn at 33⅓ turns a minute.
-pub const VINYL_FRAME_MS: u32 = 75;
+pub const VINYL_FRAMES: usize = 36;
+/// How long each frame shows: a slow, calm turn every 5.8 s (about 10 RPM),
+/// 10° a step.
+pub const VINYL_FRAME_MS: u32 = 160;
 /// The record is drawn at this size, then scaled to its cells.
-const VINYL_PIXELS: u32 = 300;
+const VINYL_PIXELS: u32 = 280;
 /// Flow's neighbouring covers are drawn this small.
 const SIDE_PIXELS: u32 = 240;
 /// Glass's backdrop: a tiny blurred copy of the cover, stretched.
@@ -322,9 +323,11 @@ mod tests {
     #[test]
     fn record_frame_follows_the_song() {
         assert_eq!(vinyl_frame(0), 0);
-        // One turn takes 1.8 s at 33⅓ RPM.
-        assert_eq!(vinyl_frame(1_800), 0);
-        assert_eq!(vinyl_frame(900), VINYL_FRAMES / 2);
+        let turn = VINYL_FRAME_MS * VINYL_FRAMES as u32;
+        assert_eq!(vinyl_frame(turn), 0);
+        assert_eq!(vinyl_frame(turn / 2), VINYL_FRAMES / 2);
+        // Slow: a turn takes more than five seconds.
+        assert!(turn > 5_000);
     }
 
     #[test]

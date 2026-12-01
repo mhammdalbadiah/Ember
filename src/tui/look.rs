@@ -10,7 +10,7 @@ pub enum Look {
     /// The cover between the last song's and the next one's.
     #[default]
     Flow,
-    /// The cover on a record that spins while the song plays.
+    /// The cover on a record that turns slowly while the song plays.
     Vinyl,
     /// A glow from the bottom and bars that move with the music.
     Wave,
@@ -33,7 +33,7 @@ impl Look {
     pub fn blurb(self) -> &'static str {
         match self {
             Look::Flow => "The cover between the songs before and after",
-            Look::Vinyl => "Your album on a record spinning at 33⅓",
+            Look::Vinyl => "Your album on a record turning slowly",
             Look::Wave => "A warm glow and bars that move to the beat",
             Look::Glass => "Frosted panels on a blur of the album art",
         }

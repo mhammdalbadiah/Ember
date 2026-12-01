@@ -45,6 +45,10 @@ const CACHE_SIZE: usize = 24;
 const RESTART_AFTER_MS: u32 = 3_000;
 /// Songs remembered for an instant "previous".
 const HISTORY_SIZE: usize = 30;
+/// A new theme's layout fades in over this long…
+const LOOK_FADE: Duration = Duration::from_millis(480);
+/// …and a new song's words over this long.
+const SONG_FADE: Duration = Duration::from_millis(420);
 /// How long the cover cross-fade takes.
 pub const COVER_FADE: Duration = Duration::from_millis(540);
 
@@ -256,6 +260,8 @@ pub struct App {
     pub sign_in_error: Option<String>,
     /// The player theme.
     pub look: Look,
+    /// The player fading in after a theme or song change: since, for how long.
+    pub fade_in: Option<(Instant, Duration)>,
     /// The previous song's cover, which Glass's backdrop blends away from.
     pub backdrop_from: Option<Arc<Cover>>,
     pub hits: Hits,
@@ -300,6 +306,7 @@ impl App {
             logo_animated: true,
             sign_in_error: None,
             look: Look::default(),
+            fade_in: None,
             backdrop_from: None,
             hits: Hits::default(),
             started: Instant::now(),
@@ -375,6 +382,7 @@ impl App {
             || self.playback.is_playing()
             || self.accent.is_animating(now)
             || self.cover.as_ref().is_some_and(|c| c.fading(now))
+            || self.fade_in_level(now).is_some()
             || matches!(self.playback.status, PlayStatus::Loading)
             || matches!(
                 self.connection,
@@ -556,7 +564,21 @@ impl App {
         }
     }
 
+    /// How far the player has faded in, 0 to 1, while it's fading.
+    pub fn fade_in_level(&self, now: Instant) -> Option<f32> {
+        let (since, length) = self.fade_in?;
+        let t = now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32();
+        (t < 1.0).then_some(t)
+    }
+
     fn on_track_changed(&mut self, now: Instant) {
+        if self.playback.track.is_some() && self.in_player() {
+            // A theme fade already running carries on; otherwise fade the
+            // new song's words in.
+            if self.fade_in_level(now).is_none() {
+                self.fade_in = Some((now, SONG_FADE));
+            }
+        }
         // The queue moves up by one when the new song was next in it.
         let new_uri = self.playback.track.as_ref().map(|t| t.uri.clone());
         self.queue = self
@@ -969,8 +991,11 @@ impl App {
             return;
         };
         if key.code == KeyCode::Esc {
-            if let Overlay::Themes { original, .. } = overlay {
+            if let Overlay::Themes { original, .. } = overlay
+                && self.look != *original
+            {
                 self.look = *original;
+                self.fade_in = Some((now, LOOK_FADE));
             }
             self.overlay = None;
             return;
@@ -987,9 +1012,13 @@ impl App {
                     let up = up || key.code == KeyCode::Char('k');
                     *selected = step(*selected, Look::ALL.len(), up);
                     self.look = Look::ALL[*selected];
+                    self.fade_in = Some((now, LOOK_FADE));
                 } else if let KeyCode::Char(c @ '1'..='4') = key.code {
                     *selected = usize::from(c as u8 - b'1');
-                    self.look = Look::ALL[*selected];
+                    if self.look != Look::ALL[*selected] {
+                        self.look = Look::ALL[*selected];
+                        self.fade_in = Some((now, LOOK_FADE));
+                    }
                 } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('t')) {
                     self.overlay = None;
                     self.effects.push(Effect::SaveLook(self.look));
@@ -1288,7 +1317,10 @@ fn step(selected: usize, len: usize, up: bool) -> usize {
 fn frame_interval(app: &App, now: Instant) -> Duration {
     // Colour and cover fades get a smooth frame rate; the rest is calmer.
     let playing = app.playback.is_playing() && app.in_player();
-    if app.accent.is_animating(now) || app.cover.as_ref().is_some_and(|c| c.fading(now)) {
+    if app.accent.is_animating(now)
+        || app.cover.as_ref().is_some_and(|c| c.fading(now))
+        || app.fade_in_level(now).is_some()
+    {
         Duration::from_millis(33)
     } else if playing && app.look == Look::Wave {
         Duration::from_millis(50)
