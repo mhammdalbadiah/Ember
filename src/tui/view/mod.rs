@@ -19,6 +19,7 @@ use ratatui::{
 
 use super::{
     app::{App, NoticeKind},
+    color::Rgb,
     theme::Theme,
 };
 use crate::engine::ConnectionState;
@@ -60,11 +61,39 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     } else {
         sign_in::draw(frame, app, &theme, body, now);
     }
+    if let Some(t) = app.fade_in_level(now) {
+        fade_in(frame, &theme, body, t);
+    }
     draw_footer(frame, app, &theme, footer);
     if let Some(overlay) = &app.overlay {
         overlay::draw(frame, app, overlay, &theme, body, now);
     }
     draw_notice(frame, app, &theme, body);
+}
+
+/// Fade `area` in: colours start near the plain background and ease to
+/// where they belong. Kitty image cells are left alone (their colour is the
+/// image's id); the cover has its own cross-fade.
+fn fade_in(frame: &mut Frame, theme: &Theme, area: Rect, t: f32) {
+    use ratatui::style::Color;
+    let eased = 1.0 - (1.0 - t).powi(3);
+    let hide = 1.0 - eased;
+    let base = theme.base();
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol().starts_with('\u{10EEEE}') || cell.symbol().starts_with('\x1b') {
+                continue;
+            }
+            if let Color::Rgb(r, g, b) = cell.fg {
+                cell.fg = Rgb(r, g, b).mix(base, hide).into();
+            }
+            if let Color::Rgb(r, g, b) = cell.bg {
+                cell.bg = Rgb(r, g, b).mix(base, hide * 0.7).into();
+            }
+        }
+    }
 }
 
 fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {

@@ -56,35 +56,12 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
     };
 
     if area.width >= WIDE && area.height >= 18 {
-        let [left, _, right] = Layout::horizontal([
-            Constraint::Percentage(if look == Look::Flow { 50 } else { 46 }),
-            Constraint::Length(3),
-            Constraint::Min(20),
-        ])
-        .areas(area);
-        let (left, right) = if glass {
-            frost(frame, app, theme, left, now);
-            frost(frame, app, theme, right, now);
-            (widgets::inset(left, 3, 1), widgets::inset(right, 3, 1))
-        } else {
-            (left, right)
-        };
-        // Cover on top, details under it, both on the cover's width.
-        let [cover, details] =
-            Layout::vertical([Constraint::Min(4), Constraint::Length(9)]).areas(left);
-        let slot = match look {
-            Look::Vinyl => draw_vinyl(frame, app, theme, cover, now),
-            Look::Flow => draw_flow_cover(frame, app, theme, cover, now),
-            Look::Wave | Look::Glass => draw_cover(frame, app, theme, cover, now),
-        };
-        let width = slot.width.max(48).min(left.width);
-        let details = Rect {
-            x: left.x + (left.width - width) / 2,
-            width,
-            ..details
-        };
-        draw_details(frame, app, theme, details, now);
-        draw_panel(frame, app, theme, right, now);
+        match look {
+            Look::Flow => draw_flow_wide(frame, app, theme, area, now),
+            Look::Vinyl => draw_vinyl_wide(frame, app, theme, area, now),
+            Look::Wave => draw_wave_wide(frame, app, theme, area, now),
+            Look::Glass => draw_glass_wide(frame, app, theme, area, now, glass),
+        }
     } else {
         // Cover beside the details, panel underneath.
         let top_height = 11.min(area.height);
@@ -128,6 +105,138 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             draw_panel(frame, app, theme, panel, now);
         }
     }
+}
+
+// ---- wide layouts, one per theme ---------------------------------------
+
+/// Flow: the covers in a row across the top middle, the song centred under
+/// them, the lyrics below.
+fn draw_flow_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let stage = ((area.height.saturating_sub(10)) * 11 / 20).clamp(8, 24);
+    let [covers, details, _, panel] = Layout::vertical([
+        Constraint::Length(stage),
+        Constraint::Length(9),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    let covers = widgets::centered(covers, (stage * 2 + 2 * (PEEK + 1)) * 3 / 2, covers.height);
+    draw_flow_cover(frame, app, theme, covers, now);
+    draw_details_aligned(
+        frame,
+        app,
+        theme,
+        widgets::centered(details, 52, details.height),
+        now,
+        Alignment::Center,
+    );
+    if panel.height >= 4 {
+        draw_panel(
+            frame,
+            app,
+            theme,
+            widgets::centered(panel, 84, panel.height),
+            now,
+        );
+    }
+}
+
+/// Vinyl: the lyrics on the left, the turntable and the song on the right.
+fn draw_vinyl_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let [left, _, right] = Layout::horizontal([
+        Constraint::Min(20),
+        Constraint::Length(3),
+        Constraint::Percentage(48),
+    ])
+    .areas(area);
+    let [record, details] =
+        Layout::vertical([Constraint::Min(4), Constraint::Length(9)]).areas(right);
+    let slot = draw_vinyl(frame, app, theme, record, now);
+    let width = slot.width.max(48).min(right.width);
+    draw_details_aligned(
+        frame,
+        app,
+        theme,
+        Rect {
+            x: right.x + (right.width - width) / 2,
+            width,
+            ..details
+        },
+        now,
+        Alignment::Center,
+    );
+    draw_panel(frame, app, theme, left, now);
+}
+
+/// Wave: a stage across the top (cover beside the song), the lyrics centred
+/// under it and the bars along the bottom.
+fn draw_wave_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let stage = (area.height * 2 / 5).clamp(9, 16);
+    let [top, _, panel] = Layout::vertical([
+        Constraint::Length(stage),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    let row = widgets::centered(top, stage * 2 + 4 + 52, stage);
+    let [cover, _, details] = Layout::horizontal([
+        Constraint::Length(stage * 2),
+        Constraint::Length(4),
+        Constraint::Min(20),
+    ])
+    .areas(row);
+    draw_cover(frame, app, theme, cover, now);
+    let details = Rect {
+        y: details.y + details.height.saturating_sub(9) / 2,
+        height: details.height.min(9),
+        ..details
+    };
+    draw_details(frame, app, theme, details, now);
+    if panel.height >= 4 {
+        draw_panel(
+            frame,
+            app,
+            theme,
+            widgets::centered(panel, 84, panel.height),
+            now,
+        );
+    }
+}
+
+/// Glass: two frosted panels, the cover and song on the left, lyrics on the
+/// right.
+fn draw_glass_wide(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+    frosted: bool,
+) {
+    let [left, _, right] = Layout::horizontal([
+        Constraint::Percentage(46),
+        Constraint::Length(3),
+        Constraint::Min(20),
+    ])
+    .areas(area);
+    let (left, right) = if frosted {
+        frost(frame, app, theme, left, now);
+        frost(frame, app, theme, right, now);
+        (widgets::inset(left, 3, 1), widgets::inset(right, 3, 1))
+    } else {
+        (left, right)
+    };
+    let [cover, details] =
+        Layout::vertical([Constraint::Min(4), Constraint::Length(9)]).areas(left);
+    let slot = draw_cover(frame, app, theme, cover, now);
+    let width = slot.width.max(48).min(left.width);
+    let details = Rect {
+        x: left.x + (left.width - width) / 2,
+        width,
+        ..details
+    };
+    draw_details(frame, app, theme, details, now);
+    draw_panel(frame, app, theme, right, now);
 }
 
 // ---- theme backgrounds ---------------------------------------------------
@@ -395,6 +504,18 @@ fn draw_cover(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
 }
 
 fn draw_details(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    draw_details_aligned(frame, app, theme, area, now, Alignment::Left);
+}
+
+/// The song, progress and controls, with the text rows aligned as asked.
+fn draw_details_aligned(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+    align: Alignment,
+) {
     let Some(track) = app.playback.track.clone() else {
         return;
     };
@@ -428,7 +549,7 @@ fn draw_details(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now
     ];
     for (i, line) in rows.into_iter().enumerate() {
         if let Some(r) = widgets::row(area, i as u16) {
-            frame.render_widget(Paragraph::new(line), r);
+            frame.render_widget(Paragraph::new(line).alignment(align), r);
         }
     }
     if let Some(r) = widgets::row(area, 5) {
