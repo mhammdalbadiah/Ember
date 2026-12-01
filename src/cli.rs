@@ -51,6 +51,17 @@ pub struct Cli {
     /// Don't capture the mouse (keeps the terminal's text selection).
     #[arg(long, global = true)]
     pub no_mouse: bool,
+    /// Right-to-left text (Arabic, Hebrew): auto, on or off. Auto lets Ember
+    /// lay it out, except in terminals that do it themselves (Konsole).
+    /// Also read from EMBER_BIDI.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "EMBER_BIDI",
+        default_value = "auto"
+    )]
+    pub bidi: tui::BidiMode,
 }
 
 #[derive(Debug, Subcommand)]
@@ -123,6 +134,7 @@ pub fn main(config: AppConfig) -> ExitCode {
             },
             paint_background: !cli.transparent,
             mouse: !cli.no_mouse,
+            bidi: cli.bidi,
         };
         return match tui::run(config, options) {
             Ok(()) => ExitCode::SUCCESS,

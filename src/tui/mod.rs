@@ -5,6 +5,7 @@
 //! the effects it asks for, and redraws only when something changed.
 
 mod app;
+mod bidi;
 mod color;
 mod input;
 mod logo;
@@ -14,6 +15,8 @@ mod palette;
 mod playback;
 mod theme;
 mod view;
+
+pub use bidi::BidiMode;
 
 use std::{
     io::{self, Write},
@@ -69,6 +72,7 @@ pub struct Options {
     /// Paint Ember's own background instead of keeping the terminal's.
     pub paint_background: bool,
     pub mouse: bool,
+    pub bidi: BidiMode,
 }
 
 impl Default for Options {
@@ -77,6 +81,7 @@ impl Default for Options {
             images: ImageMode::Auto,
             paint_background: true,
             mouse: true,
+            bidi: BidiMode::Auto,
         }
     }
 }
@@ -88,6 +93,7 @@ pub fn run(config: AppConfig, options: Options) -> io::Result<()> {
         .thread_name("ember-ui")
         .enable_all()
         .build()?;
+    bidi::configure(options.bidi);
     let mut terminal = ratatui::init();
     if options.mouse {
         let _ = execute!(io::stdout(), EnableMouseCapture);
