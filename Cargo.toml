@@ -1,0 +1,57 @@
+[package]
+name = "ember"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A fast, friendly desktop Spotify client"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "ember"
+path = "src/main.rs"
+
+[dependencies]
+# GUI
+iced = { version = "0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "x11", "wayland", "web-colors", "thread-pool", "image"] }
+
+# Spotify (librespot). rustls with the OS certificate store: no OpenSSL to bundle.
+librespot-core = { version = "0.8.0", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-connect = { version = "0.8.0", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-metadata = { version = "0.8.0", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-playback = { version = "0.8.0", default-features = false, features = ["rodio-backend", "rustls-tls-native-roots"] }
+cpal = "0.16"
+
+# Async runtime for the background engine (the UI thread never runs network or audio work)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio-stream = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "http2"] }
+
+# OAuth / utilities
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.9"
+url = "2"
+serde = { version = "1", features = ["derive"] }
+open = "5"
+directories = "6"
+thiserror = "2"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["humantime", "auto-color"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+
+[profile.dev]
+opt-level = 1
+
+# Audio decoding is too slow in unoptimised builds and stutters, so dependencies
+# are always optimised, even in `cargo run`.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
