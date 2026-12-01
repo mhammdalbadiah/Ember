@@ -15,7 +15,9 @@ const BASE_BG: Rgb = Rgb::hex(0x0E0F12);
 const TEXT: Rgb = Rgb::hex(0xECEEF2);
 const ERROR: Rgb = Rgb::hex(0xFF6B6B);
 const WARNING: Rgb = Rgb::hex(0xFFC857);
-const FADE: Duration = Duration::from_millis(700);
+/// The accent (and the whole palette with it) glides to a new song's colour
+/// over this long.
+const FADE: Duration = Duration::from_millis(1600);
 
 /// Every colour the view uses.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,8 +117,12 @@ impl AccentFade {
         if t >= 1.0 {
             return self.to;
         }
-        // Ease out cubic.
-        let eased = 1.0 - (1.0 - t).powi(3);
+        // Ease in and out, so the change has no visible start or end.
+        let eased = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+        };
         self.from.mix(self.to, eased)
     }
 

@@ -4,7 +4,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use image::DynamicImage;
+use image::{DynamicImage, RgbaImage, imageops::FilterType};
 use ratatui::layout::Size;
 use ratatui_image::{Resize, picker::Picker, protocol::Protocol};
 use tokio::sync::mpsc::UnboundedSender;
@@ -25,11 +25,13 @@ pub enum Loaded {
         url: String,
         cover: Option<Arc<Cover>>,
     },
-    /// A cover encoded for the terminal at a size in cells.
+    /// A cover encoded for the terminal at a size in cells, with the
+    /// in-between frames of a cross-fade from the previous cover.
     Encoded {
         url: String,
         size: Size,
         protocol: Option<Protocol>,
+        fade: Vec<Protocol>,
     },
     Lyrics {
         uri: String,
@@ -94,24 +96,51 @@ impl Media {
         });
     }
 
-    pub fn encode_cover(&self, url: String, cover: Arc<Cover>, size: Size) {
+    /// Encode `cover` at `size`. With `from`, also the frames that fade
+    /// from that cover into this one.
+    pub fn encode_cover(
+        &self,
+        url: String,
+        cover: Arc<Cover>,
+        size: Size,
+        from: Option<Arc<Cover>>,
+    ) {
         let Some(picker) = self.picker.clone() else {
             return;
         };
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {
-            let protocol = picker
-                .new_protocol(
-                    cover.image.clone(),
-                    size,
-                    Resize::Fit(Some(image::imageops::FilterType::CatmullRom)),
-                )
-                .inspect_err(|e| log::debug!("cover encoding failed: {e}"))
-                .ok();
+            let encode = |image: DynamicImage, resize: Resize| {
+                picker
+                    .new_protocol(image, size, resize)
+                    .inspect_err(|e| log::debug!("cover encoding failed: {e}"))
+                    .ok()
+            };
+            // Scaled to fill the slot (small covers grow too), so the cover
+            // and its fade frames, which are blended small, line up exactly.
+            let protocol = encode(
+                cover.image.clone(),
+                Resize::Scale(Some(FilterType::CatmullRom)),
+            );
+            let same_size = protocol.as_ref().map(Protocol::size);
+            let fade = match (same_size, from) {
+                (Some(cells), Some(from)) => fade_frames(&from.image, &cover.image)
+                    .into_iter()
+                    .filter_map(|frame| {
+                        encode(
+                            DynamicImage::ImageRgba8(frame),
+                            Resize::Scale(Some(FilterType::Triangle)),
+                        )
+                    })
+                    .filter(|p| p.size() == cells)
+                    .collect(),
+                _ => Vec::new(),
+            };
             let _ = tx.send(Loaded::Encoded {
                 url,
                 size,
                 protocol,
+                fade,
             });
         });
     }
@@ -155,6 +184,36 @@ impl Media {
     }
 }
 
+/// In-between frames of a cover cross-fade, not counting either end.
+pub const FADE_FRAMES: usize = 5;
+/// Frames are blended this small; they're on screen for a moment only.
+const FADE_PIXELS: u32 = 320;
+
+/// `from` blending into `to`, in [`FADE_FRAMES`] steps, at `to`'s shape.
+fn fade_frames(from: &DynamicImage, to: &DynamicImage) -> Vec<RgbaImage> {
+    let (w, h) = (to.width().max(1), to.height().max(1));
+    let scale = (FADE_PIXELS as f32 / w.max(h) as f32).min(1.0);
+    let (w, h) = (
+        ((w as f32 * scale) as u32).max(1),
+        ((h as f32 * scale) as u32).max(1),
+    );
+    let a = from.resize_exact(w, h, FilterType::Triangle).to_rgba8();
+    let b = to.resize_exact(w, h, FilterType::Triangle).to_rgba8();
+    (1..=FADE_FRAMES)
+        .map(|i| blend(&a, &b, i as f32 / (FADE_FRAMES + 1) as f32))
+        .collect()
+}
+
+fn blend(a: &RgbaImage, b: &RgbaImage, t: f32) -> RgbaImage {
+    let mut out = a.clone();
+    for (o, q) in out.pixels_mut().zip(b.pixels()) {
+        for (c, d) in o.0.iter_mut().zip(q.0) {
+            *c = (f32::from(*c) + (f32::from(d) - f32::from(*c)) * t).round() as u8;
+        }
+    }
+    out
+}
+
 async fn download(http: &reqwest::Client, url: &str) -> reqwest::Result<Vec<u8>> {
     let response = http.get(url).send().await?.error_for_status()?;
     Ok(response.bytes().await?.to_vec())
@@ -166,4 +225,24 @@ fn decode(bytes: &[u8]) -> Option<Arc<Cover>> {
         .ok()?;
     let accent = palette::accent(&image);
     Some(Arc::new(Cover { image, accent }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn fade_goes_from_one_cover_to_the_other() {
+        let black = DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 255])));
+        let white =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(32, 32, Rgba([255, 255, 255, 255])));
+        let frames = fade_frames(&black, &white);
+        assert_eq!(frames.len(), FADE_FRAMES);
+        let greys: Vec<u8> = frames.iter().map(|f| f.get_pixel(5, 5).0[0]).collect();
+        assert!(greys.windows(2).all(|w| w[0] < w[1]), "{greys:?}");
+        assert!(greys[0] > 0 && greys[FADE_FRAMES - 1] < 255);
+        // Blended at the new cover's size.
+        assert_eq!(frames[0].dimensions(), (32, 32));
+    }
 }

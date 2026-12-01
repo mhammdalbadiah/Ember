@@ -43,7 +43,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
         // Cover on top, details under it, both on the cover's width.
         let [cover, details] =
             Layout::vertical([Constraint::Min(4), Constraint::Length(9)]).areas(left);
-        let slot = draw_cover(frame, app, theme, cover);
+        let slot = draw_cover(frame, app, theme, cover, now);
         let width = slot.width.max(44).min(left.width);
         let details = Rect {
             x: left.x + (left.width - width) / 2,
@@ -69,7 +69,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
         ])
         .areas(top);
         if cover_width > 0 {
-            draw_cover(frame, app, theme, cover);
+            draw_cover(frame, app, theme, cover, now);
         }
         let details = Rect {
             y: details.y + details.height.saturating_sub(9) / 2,
@@ -120,28 +120,21 @@ fn draw_idle(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: I
 
 /// The cover, centred and as large as fits (cells are about twice as tall
 /// as they are wide). Returns the area it occupies.
-fn draw_cover(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) -> Rect {
+fn draw_cover(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) -> Rect {
     let height = area.height.min(area.width / 2).max(1);
     let size = Size::new(height * 2, height);
     let slot = widgets::centered(area, size.width, size.height);
 
-    let encoded = app
-        .cover
-        .as_ref()
-        .and_then(|c| c.encoded.as_ref())
-        .filter(|(s, p)| {
-            // Use an older encoding while a new size is prepared, if it fits.
-            let ps = p.size();
-            *s == size || (ps.width <= slot.width && ps.height <= slot.height)
-        });
+    let room = Size::new(slot.width, slot.height);
+    let shown = app.cover.as_ref().and_then(|c| c.shown(size, room, now));
 
     if app.cover.is_some() && app.covers_enabled {
         app.hits.cover = Some(size);
     }
     // Sixel and iTerm2 images can't be drawn over, so hide them under pop-ups.
     let hidden = app.overlay.is_some() && app.cover_blocks_overlays;
-    match encoded {
-        Some((_, protocol)) if !hidden => {
+    match shown {
+        Some(protocol) if !hidden => {
             let ps = protocol.size();
             let at = widgets::centered(slot, ps.width, ps.height);
             frame.render_widget(Image::new(protocol), at);

@@ -20,14 +20,15 @@ use ratatui_image::protocol::Protocol;
 use super::{
     input::Input,
     lyrics::Lyrics,
-    media::{Cover, Loaded},
+    media::{self, Cover, Loaded},
     playback::{PlayStatus, Playback},
     theme::{AccentFade, DEFAULT_ACCENT, Theme},
 };
 use crate::{
     config::{DASHBOARD_URL, is_valid_client_id, redirect_uri},
     engine::{
-        CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, TrackInfo, volume,
+        CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, PlaybackUpdate,
+        TrackInfo, volume,
     },
     spotify::SpotifyLink,
 };
@@ -38,6 +39,12 @@ const VOLUME_STEP: u8 = 5;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(280);
 const NOTICE_TIME: Duration = Duration::from_secs(4);
 const CACHE_SIZE: usize = 24;
+/// "Previous" this far into a song starts it over, as in Spotify.
+const RESTART_AFTER_MS: u32 = 3_000;
+/// Songs remembered for an instant "previous".
+const HISTORY_SIZE: usize = 30;
+/// How long the cover cross-fade takes.
+pub const COVER_FADE: Duration = Duration::from_millis(540);
 
 /// Work for the event loop.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +105,64 @@ pub struct CoverState {
     pub cover: Arc<Cover>,
     pub encoded: Option<(Size, Protocol)>,
     pub pending: Option<Size>,
+    /// The cross-fade from the previous song's cover, while it runs.
+    pub fade: Option<CoverFade>,
+}
+
+/// The previous cover, kept on screen until the new one is ready, then
+/// blended into it.
+pub struct CoverFade {
+    pub from: Arc<Cover>,
+    pub from_encoded: Option<(Size, Protocol)>,
+    /// In-between frames, and when they started playing.
+    pub frames: Vec<Protocol>,
+    pub started: Option<Instant>,
+}
+
+impl CoverState {
+    /// What to draw now for a cover of `size` cells in a slot of `room`.
+    pub fn shown(&self, size: Size, room: Size, now: Instant) -> Option<&Protocol> {
+        let fits = |(s, p): &(Size, Protocol)| {
+            // An older encoding is fine while a new size is prepared, if it fits.
+            let ps = p.size();
+            *s == size || (ps.width <= room.width && ps.height <= room.height)
+        };
+        if let Some(fade) = &self.fade {
+            match fade.started {
+                Some(started) if !fade.frames.is_empty() => {
+                    let step = COVER_FADE.as_secs_f32() / (fade.frames.len() + 1) as f32;
+                    let i = (now.saturating_duration_since(started).as_secs_f32() / step) as usize;
+                    if let Some(frame) = fade.frames.get(i) {
+                        return Some(frame);
+                    }
+                }
+                None if self.encoded.is_none() => {
+                    return fade
+                        .from_encoded
+                        .as_ref()
+                        .filter(|e| fits(e))
+                        .map(|(_, p)| p);
+                }
+                _ => {}
+            }
+        }
+        self.encoded.as_ref().filter(|e| fits(e)).map(|(_, p)| p)
+    }
+
+    fn fading(&self, now: Instant) -> bool {
+        self.fade.as_ref().is_some_and(|f| {
+            f.started
+                .is_none_or(|s| now.saturating_duration_since(s) < COVER_FADE)
+        })
+    }
+}
+
+/// A cover to encode for the terminal.
+pub struct CoverJob {
+    pub url: String,
+    pub cover: Arc<Cover>,
+    pub size: Size,
+    pub from: Option<Arc<Cover>>,
 }
 
 /// The logo encoded for terminal graphics: every animation frame at one size.
@@ -148,6 +213,11 @@ pub struct App {
     muted_volume: Option<u8>,
     cover_cache: Cache<Arc<Cover>>,
     lyrics_cache: Cache<Lyrics>,
+    /// Songs played before this one, newest last.
+    history: Vec<TrackInfo>,
+    /// Cover and lyrics already on their way, so they aren't asked for twice.
+    cover_loading: Option<String>,
+    lyrics_loading: Option<String>,
     effects: Vec<Effect>,
     quitting: bool,
 }
@@ -180,6 +250,9 @@ impl App {
             muted_volume: None,
             cover_cache: Cache::default(),
             lyrics_cache: Cache::default(),
+            history: Vec::new(),
+            cover_loading: None,
+            lyrics_loading: None,
             effects: Vec::new(),
             quitting: false,
         }
@@ -210,7 +283,9 @@ impl App {
 
     /// When the loop should wake up next even without input.
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
-        let frame = self.is_animating(now).then(|| now + frame_interval(self));
+        let frame = self
+            .is_animating(now)
+            .then(|| now + frame_interval(self, now));
         let search = match &self.overlay {
             Some(Overlay::Search(s)) => s.due,
             _ => None,
@@ -226,6 +301,7 @@ impl App {
         (logo_visible && self.logo_animated)
             || self.playback.is_playing()
             || self.accent.is_animating(now)
+            || self.cover.as_ref().is_some_and(|c| c.fading(now))
             || matches!(self.playback.status, PlayStatus::Loading)
             || matches!(
                 self.connection,
@@ -253,6 +329,12 @@ impl App {
         if self.notice.as_ref().is_some_and(|n| n.until <= now) {
             self.notice = None;
         }
+        if let Some(cover) = &mut self.cover
+            && cover.fade.as_ref().is_some_and(|f| f.started.is_some())
+            && !cover.fading(now)
+        {
+            cover.fade = None;
+        }
     }
 
     // ---- engine events -------------------------------------------------
@@ -260,12 +342,7 @@ impl App {
     pub fn on_engine(&mut self, event: Event, now: Instant) {
         match event {
             Event::Connection(state) => self.on_connection(state, now),
-            Event::Playback(update) => {
-                let changed = self.playback.apply(update, now);
-                if changed {
-                    self.on_track_changed(now);
-                }
-            }
+            Event::Playback(update) => self.apply_playback(update, now),
             Event::Devices(devices) => {
                 self.devices = devices;
                 if let Some(Overlay::Devices { selected }) = &mut self.overlay {
@@ -284,7 +361,16 @@ impl App {
                 }
             }
             Event::Playlists(items) => self.playlists = Some(items),
-            Event::Queue(tracks) => self.queue = Some(tracks),
+            Event::Queue(mut tracks) => {
+                // Asked for right after a skip, Spotify may still list the
+                // song now showing as next. Keep only what comes after it.
+                let current = self.playback.track.as_ref().map(|t| &t.uri);
+                if let Some(at) = tracks.iter().position(|t| Some(&t.uri) == current) {
+                    tracks.drain(..=at);
+                }
+                self.queue = Some(tracks);
+                self.prefetch_next();
+            }
             Event::Notice(text) => self.info(text, now),
             Event::Stopped => self.quitting = true,
         }
@@ -323,8 +409,91 @@ impl App {
         self.connection = state;
     }
 
+    fn apply_playback(&mut self, update: PlaybackUpdate, now: Instant) {
+        let before = self.playback.track.clone();
+        if self.playback.apply(update, now) {
+            self.remember(before);
+            self.on_track_changed(now);
+        }
+    }
+
+    /// Keep the song that just ended for "previous". Going back pops it.
+    fn remember(&mut self, before: Option<TrackInfo>) {
+        let now_uri = self.playback.track.as_ref().map(|t| &t.uri);
+        if self.history.last().map(|t| &t.uri) == now_uri && now_uri.is_some() {
+            self.history.pop();
+        } else if let Some(track) = before {
+            self.history.push(track);
+            if self.history.len() > HISTORY_SIZE {
+                self.history.remove(0);
+            }
+        }
+    }
+
+    /// Show the next song straight away; Spotify confirms in the background.
+    fn skip_next(&mut self, now: Instant) {
+        if !self.is_connected() {
+            return;
+        }
+        self.command(Command::Next);
+        if let Some(next) = self.queue.as_ref().and_then(|q| q.first()).cloned() {
+            self.show_track_now(next, now);
+        }
+    }
+
+    /// Start the song over, or show the one before, straight away.
+    fn skip_previous(&mut self, now: Instant) {
+        if !self.is_connected() || self.playback.track.is_none() {
+            return;
+        }
+        self.command(Command::Previous);
+        if self.playback.position(now) > RESTART_AFTER_MS {
+            self.playback.seek(0, now);
+        } else if let Some(previous) = self.history.last().cloned() {
+            self.show_track_now(previous, now);
+        }
+    }
+
+    fn show_track_now(&mut self, track: TrackInfo, now: Instant) {
+        self.apply_playback(PlaybackUpdate::Track(track), now);
+        if self.playback.status == PlayStatus::Paused {
+            // Skipping starts playback in Spotify.
+            self.apply_playback(PlaybackUpdate::Playing, now);
+        }
+    }
+
+    /// Fetch the next song's cover (and accent) and lyrics ahead of time,
+    /// so skipping to it shows everything at once.
+    fn prefetch_next(&mut self) {
+        let Some(next) = self.queue.as_ref().and_then(|q| q.first()).cloned() else {
+            return;
+        };
+        if let Some(url) = next.art_url.clone()
+            && self.cover_cache.get(&url).is_none()
+            && self.cover_loading.as_ref() != Some(&url)
+        {
+            self.cover_loading = Some(url.clone());
+            self.effects.push(Effect::FetchCover(url));
+        }
+        if self.lyrics_cache.get(&next.uri).is_none()
+            && self.lyrics_loading.as_ref() != Some(&next.uri)
+        {
+            self.lyrics_loading = Some(next.uri.clone());
+            self.effects.push(Effect::FetchLyrics(next));
+        }
+    }
+
     fn on_track_changed(&mut self, now: Instant) {
-        self.queue = None;
+        // The queue moves up by one when the new song was next in it.
+        let new_uri = self.playback.track.as_ref().map(|t| t.uri.clone());
+        self.queue = self
+            .queue
+            .take()
+            .filter(|q| q.first().map(|t| &t.uri) == new_uri.as_ref())
+            .map(|mut q| {
+                q.remove(0);
+                q
+            });
         let Some(track) = self.playback.track.clone() else {
             self.cover = None;
             self.lyrics = Lyrics::NotFound;
@@ -341,39 +510,56 @@ impl App {
         self.lyrics = match self.lyrics_cache.get(&track.uri) {
             Some(lyrics) => lyrics.clone(),
             None => {
-                self.effects.push(Effect::FetchLyrics(track.clone()));
+                if self.lyrics_loading.as_ref() != Some(&track.uri) {
+                    self.lyrics_loading = Some(track.uri.clone());
+                    self.effects.push(Effect::FetchLyrics(track.clone()));
+                }
                 Lyrics::Loading
             }
         };
 
         match track.art_url.clone() {
             Some(url) if self.cover.as_ref().is_some_and(|c| c.url == url) => {}
-            Some(url) => {
-                self.cover = None;
-                match self.cover_cache.get(&url).cloned() {
-                    Some(cover) => self.show_cover(url, cover, now),
-                    // Fetched even with covers hidden: the accent colour needs it.
-                    None => self.effects.push(Effect::FetchCover(url)),
+            Some(url) => match self.cover_cache.get(&url).cloned() {
+                Some(cover) => self.show_cover(url, cover, now),
+                // The old cover stays up until this one arrives. Fetched even
+                // with covers hidden: the accent colour needs it.
+                None => {
+                    if self.cover_loading.as_ref() != Some(&url) {
+                        self.cover_loading = Some(url.clone());
+                        self.effects.push(Effect::FetchCover(url));
+                    }
                 }
-            }
+            },
             None => {
                 self.cover = None;
                 self.accent.set(DEFAULT_ACCENT, now);
             }
         }
 
-        if self.panel == Panel::Queue {
-            self.effects.push(Effect::Engine(Command::LoadQueue));
-        }
+        // Always: "up next" is also what makes skipping instant.
+        self.effects.push(Effect::Engine(Command::LoadQueue));
     }
 
     fn show_cover(&mut self, url: String, cover: Arc<Cover>, now: Instant) {
         self.accent.set(cover.accent.unwrap_or(DEFAULT_ACCENT), now);
+        // Fade from what's on screen now: the last cover, or the start of a
+        // fade that hasn't had its frames yet.
+        let fade = self.cover.take().and_then(|old| match old.fade {
+            Some(fade) if fade.started.is_none() && old.encoded.is_none() => Some(fade),
+            _ => old.encoded.is_some().then_some(CoverFade {
+                from: old.cover,
+                from_encoded: old.encoded,
+                frames: Vec::new(),
+                started: None,
+            }),
+        });
         self.cover = Some(CoverState {
             url,
             cover,
             encoded: None,
             pending: None,
+            fade,
         });
     }
 
@@ -383,8 +569,12 @@ impl App {
         let current_art = self.playback.track.as_ref().and_then(|t| t.art_url.clone());
         match loaded {
             Loaded::Cover { url, cover } => {
+                if self.cover_loading.as_ref() == Some(&url) {
+                    self.cover_loading = None;
+                }
                 let Some(cover) = cover else {
                     if current_art.as_deref() == Some(&url) {
+                        self.cover = None;
                         self.accent.set(DEFAULT_ACCENT, now);
                     }
                     return;
@@ -398,6 +588,7 @@ impl App {
                 url,
                 size,
                 protocol,
+                fade,
             } => {
                 if let Some(state) = &mut self.cover
                     && state.url == url
@@ -407,6 +598,16 @@ impl App {
                     }
                     if let Some(protocol) = protocol {
                         state.encoded = Some((size, protocol));
+                        state.fade =
+                            state
+                                .fade
+                                .take()
+                                .filter(|_| !fade.is_empty())
+                                .map(|f| CoverFade {
+                                    frames: fade,
+                                    started: Some(now),
+                                    ..f
+                                });
                     }
                 }
             }
@@ -419,6 +620,9 @@ impl App {
                 }
             }
             Loaded::Lyrics { uri, lyrics } => {
+                if self.lyrics_loading.as_ref() == Some(&uri) {
+                    self.lyrics_loading = None;
+                }
                 if self.playback.track.as_ref().is_some_and(|t| t.uri == uri) {
                     self.lyrics = lyrics.clone();
                 }
@@ -428,8 +632,8 @@ impl App {
     }
 
     /// After drawing: the cover encoding the view asked for, if it isn't
-    /// already available or on its way.
-    pub fn wanted_encoding(&mut self) -> Option<(String, Arc<Cover>, Size)> {
+    /// already available or on its way, and the cover to fade from.
+    pub fn wanted_encoding(&mut self) -> Option<CoverJob> {
         let size = self.hits.cover?;
         let state = self.cover.as_mut()?;
         let have = state.encoded.as_ref().map(|(s, _)| *s);
@@ -437,7 +641,17 @@ impl App {
             return None;
         }
         state.pending = Some(size);
-        Some((state.url.clone(), state.cover.clone(), size))
+        let from = state
+            .fade
+            .as_ref()
+            .filter(|f| f.started.is_none() && media::FADE_FRAMES > 0)
+            .map(|f| f.from.clone());
+        Some(CoverJob {
+            url: state.url.clone(),
+            cover: state.cover.clone(),
+            size,
+            from,
+        })
     }
 
     /// After drawing: the logo size to encode, if not already done or underway.
@@ -482,13 +696,11 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit(),
             KeyCode::Char(' ') | KeyCode::Char('k') => self.play_pause(now),
-            KeyCode::Char('n') => self.command(Command::Next),
-            KeyCode::Char('p') => self.command(Command::Previous),
-            KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.command(Command::Next)
-            }
+            KeyCode::Char('n') => self.skip_next(now),
+            KeyCode::Char('p') => self.skip_previous(now),
+            KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => self.skip_next(now),
             KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.command(Command::Previous)
+                self.skip_previous(now)
             }
             KeyCode::Right | KeyCode::Char('.') => self.seek_by(
                 if shift {
@@ -906,8 +1118,11 @@ fn step(selected: usize, len: usize, up: bool) -> usize {
 }
 
 /// Redraw often enough for smooth motion, but no more.
-fn frame_interval(app: &App) -> Duration {
-    if app.playback.is_playing() && app.overlay.is_none() {
+fn frame_interval(app: &App, now: Instant) -> Duration {
+    // Colour and cover fades get a smooth frame rate; the rest is calmer.
+    if app.accent.is_animating(now) || app.cover.as_ref().is_some_and(|c| c.fading(now)) {
+        Duration::from_millis(33)
+    } else if app.playback.is_playing() && app.overlay.is_none() {
         Duration::from_millis(100)
     } else {
         Duration::from_millis(80)
@@ -1014,6 +1229,95 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(app.lyrics, Lyrics::Instrumental);
+    }
+
+    fn playing(app: &mut App, uri: &str) {
+        app.on_engine(
+            Event::Playback(PlaybackUpdate::Track(track(uri))),
+            Instant::now(),
+        );
+        app.on_engine(Event::Playback(PlaybackUpdate::Playing), Instant::now());
+    }
+
+    fn uri(app: &App) -> &str {
+        &app.playback.track.as_ref().unwrap().uri
+    }
+
+    #[test]
+    fn next_shows_the_queued_song_at_once_and_prefetches_after_it() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        let effects = app.take_effects();
+        assert!(effects.contains(&Effect::Engine(Command::LoadQueue)));
+        app.on_engine(
+            Event::Queue(vec![track("spotify:track:b"), track("spotify:track:c")]),
+            Instant::now(),
+        );
+        // The next song's cover and lyrics load before anyone skips.
+        let effects = app.take_effects();
+        assert!(effects.contains(&Effect::FetchCover("https://img/spotify:track:b".into())));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::FetchLyrics(t) if t.uri == "spotify:track:b"))
+        );
+
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(uri(&app), "spotify:track:b");
+        assert_eq!(app.queue.as_ref().unwrap()[0].uri, "spotify:track:c");
+        let effects = app.take_effects();
+        assert!(effects.contains(&Effect::Engine(Command::Next)));
+        // Already on its way: not fetched twice.
+        assert!(!effects.contains(&Effect::FetchCover("https://img/spotify:track:b".into())));
+
+        // Spotify confirming the same song changes nothing.
+        playing(&mut app, "spotify:track:b");
+        assert_eq!(uri(&app), "spotify:track:b");
+    }
+
+    #[test]
+    fn previous_goes_back_through_history_or_restarts() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        playing(&mut app, "spotify:track:b");
+        app.take_effects();
+
+        // Early in a song: back to the one before, straight away.
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(uri(&app), "spotify:track:a");
+        assert!(
+            app.take_effects()
+                .contains(&Effect::Engine(Command::Previous))
+        );
+
+        // Late in a song: start it over.
+        let now = Instant::now();
+        app.playback.seek(60_000, now);
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(uri(&app), "spotify:track:a");
+        assert!(app.playback.position(Instant::now()) < 1_000);
+    }
+
+    #[test]
+    fn a_stale_queue_after_a_skip_is_trimmed() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:b");
+        app.on_engine(
+            Event::Queue(vec![track("spotify:track:b"), track("spotify:track:c")]),
+            Instant::now(),
+        );
+        assert_eq!(app.queue.as_ref().unwrap().len(), 1);
+        assert_eq!(app.queue.as_ref().unwrap()[0].uri, "spotify:track:c");
+    }
+
+    #[test]
+    fn skipping_with_nothing_known_waits_for_spotify() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        app.take_effects();
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(uri(&app), "spotify:track:a");
+        assert!(app.take_effects().contains(&Effect::Engine(Command::Next)));
     }
 
     #[test]

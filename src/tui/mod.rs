@@ -144,8 +144,8 @@ async fn event_loop(
         // screen; ratatui only sends the cells that differ.
         let now = Instant::now();
         terminal.draw(|frame| view::draw(frame, &mut app, now))?;
-        if let Some((url, cover, size)) = app.wanted_encoding() {
-            media.encode_cover(url, cover, size);
+        if let Some(job) = app.wanted_encoding() {
+            media.encode_cover(job.url, job.cover, job.size, job.from);
         }
         if let Some(size) = app.wanted_logo_encoding() {
             media.encode_logo(size, logo_background, app.logo_animated);

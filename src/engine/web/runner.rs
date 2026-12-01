@@ -41,6 +41,10 @@ const OPTIMISTIC_HOLD: Duration = Duration::from_millis(1500);
 const VOLUME_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Poll this long after a track should have ended, to pick up the next one.
 const TRACK_END_SLACK: Duration = Duration::from_millis(250);
+/// After a skip, poll this often until Spotify reports the new track…
+const SKIP_POLL: Duration = Duration::from_millis(200);
+/// …for at most this long. After that the skip is taken as not happening.
+const SKIP_WAIT: Duration = Duration::from_secs(4);
 /// How long to wait for the Spotify app to appear after opening it.
 const DEVICE_WAIT: Duration = Duration::from_secs(20);
 
@@ -126,6 +130,31 @@ struct Snapshot {
     status_sent: bool,
     /// Shuffle and repeat, once known.
     modes: Option<(bool, Repeat)>,
+    /// Position at the last poll.
+    progress_ms: u32,
+}
+
+/// A skip the UI already shows, waiting for Spotify to catch up.
+#[derive(Debug)]
+struct SkipWait {
+    from_uri: Option<String>,
+    from_progress: u32,
+    until: Instant,
+}
+
+impl SkipWait {
+    /// Whether `state` shows the skip happened: another track, or (for
+    /// "previous" late in a song) the same one started over.
+    fn landed(&self, state: Option<&PlayerState>) -> bool {
+        let uri = state.and_then(|s| s.item.as_ref()).map(|i| i.uri.as_str());
+        if uri != self.from_uri.as_deref() {
+            return true;
+        }
+        let progress = state
+            .and_then(|s| s.progress_ms)
+            .map_or(0, |p| u32::try_from(p).unwrap_or(u32::MAX));
+        progress.saturating_add(1500) < self.from_progress
+    }
 }
 
 pub struct Engine {
@@ -161,6 +190,7 @@ pub struct Engine {
     hold_position_until: Option<Instant>,
     pending_volume: Option<u8>,
     volume_send_at: Option<Instant>,
+    skip: Option<SkipWait>,
 }
 
 impl Engine {
@@ -204,6 +234,7 @@ impl Engine {
             hold_position_until: None,
             pending_volume: None,
             volume_send_at: None,
+            skip: None,
         }
     }
 
@@ -277,8 +308,8 @@ impl Engine {
                     self.perform(Action::Play(PlayTarget::Resume));
                 }
             }
-            Command::Next => self.perform(Action::Next),
-            Command::Previous => self.perform(Action::Previous),
+            Command::Next => self.skip(Action::Next),
+            Command::Previous => self.skip(Action::Previous),
             Command::SetVolume(v) => {
                 self.pending_volume = Some(volume::to_percent(v));
                 self.hold_volume_until = Some(Instant::now() + OPTIMISTIC_HOLD);
@@ -361,6 +392,17 @@ impl Engine {
             }
             let _ = tx.send(Internal::ActionDone { session, result });
         });
+    }
+
+    /// Next or previous. The UI has already moved; poll quickly until
+    /// Spotify has too, instead of waiting for the regular poll.
+    fn skip(&mut self, action: Action) {
+        self.skip = Some(SkipWait {
+            from_uri: self.snapshot.track_uri.clone(),
+            from_progress: self.snapshot.progress_ms,
+            until: Instant::now() + SKIP_WAIT,
+        });
+        self.perform(action);
     }
 
     /// Run a lookup in the background and pass its result to the UI.
@@ -513,6 +555,7 @@ impl Engine {
         self.next_devices = None;
         self.poll_in_flight = false;
         self.devices_in_flight = false;
+        self.skip = None;
         self.reset_playback();
         self.emit_state(ConnectionState::SignedOut { message });
     }
@@ -598,6 +641,7 @@ impl Engine {
                 }
             }
             Internal::ActionDone { session, result } if session == self.session => match result {
+                Ok(()) if self.skip.is_some() => self.poll_soon(SKIP_POLL),
                 Ok(()) => self.poll_soon(CONFIRM_DELAY),
                 Err(e) => self.on_action_failed(e).await,
             },
@@ -658,6 +702,10 @@ impl Engine {
         self.hold_volume_until = None;
         self.hold_modes_until = None;
         self.hold_position_until = None;
+        if self.skip.take().is_some() {
+            // The UI moved to a track that isn't playing: resend the real one.
+            self.snapshot.track_uri = None;
+        }
         self.emit_current_status();
         match error {
             ApiError::SignInRequired => {
@@ -730,6 +778,23 @@ impl Engine {
                         let devices = std::mem::take(&mut self.devices);
                         self.set_devices(devices);
                     }
+                }
+                if let Some(skip) = &self.skip {
+                    let landed = skip.landed(state.as_ref());
+                    if !landed && Instant::now() < skip.until {
+                        // Spotify hasn't caught up. Keep the UI on the new
+                        // track rather than flashing the old one back.
+                        self.next_poll = Some(Instant::now() + SKIP_POLL);
+                        return;
+                    }
+                    let same_track = state.as_ref().and_then(|s| s.item.as_ref()).map(|i| &i.uri)
+                        == skip.from_uri.as_ref();
+                    if same_track {
+                        // Restarted, or the skip never happened: the UI may be
+                        // showing a guess, so send the track again.
+                        self.snapshot.track_uri = None;
+                    }
+                    self.skip = None;
                 }
                 let remaining = state.as_ref().and_then(remaining_ms);
                 self.apply_state(state);
@@ -816,6 +881,7 @@ impl Engine {
             && !self.hold_position_until.is_some_and(|t| now < t)
         {
             let progress = u32::try_from(progress).unwrap_or(u32::MAX);
+            self.snapshot.progress_ms = progress;
             self.emit(Event::Playback(PlaybackUpdate::Position(progress)));
         }
 
@@ -1006,6 +1072,27 @@ async fn sleep_opt(deadline: Option<Instant>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skip_lands_on_a_new_track_or_a_restart() {
+        let state = |uri: &str, progress: u64| -> PlayerState {
+            serde_json::from_value(serde_json::json!({
+                "is_playing": true,
+                "progress_ms": progress,
+                "item": {"uri": uri, "name": "x", "duration_ms": 200000, "artists": []}
+            }))
+            .unwrap()
+        };
+        let skip = SkipWait {
+            from_uri: Some("spotify:track:a".into()),
+            from_progress: 90_000,
+            until: Instant::now(),
+        };
+        assert!(!skip.landed(Some(&state("spotify:track:a", 92_000))));
+        assert!(skip.landed(Some(&state("spotify:track:b", 0))));
+        assert!(skip.landed(Some(&state("spotify:track:a", 300))));
+        assert!(skip.landed(None));
+    }
+
     use super::*;
 
     #[test]
