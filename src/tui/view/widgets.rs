@@ -1,5 +1,7 @@
 //! Small drawing helpers shared by the screens.
 
+use std::borrow::Cow;
+
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
@@ -9,7 +11,7 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::tui::theme::Theme;
+use crate::tui::{bidi, theme::Theme};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -18,13 +20,20 @@ pub fn spinner(elapsed_ms: u128) -> &'static str {
     SPINNER[(elapsed_ms / 80 % SPINNER.len() as u128) as usize]
 }
 
-/// Cut `text` to `width` columns, ending with an ellipsis when shortened.
+/// Cut `text` to `width` columns, ending with an ellipsis when shortened,
+/// in the order the terminal should draw it (see [`bidi`]).
 pub fn fit(text: &str, width: usize) -> String {
+    // Cut in reading order first, so the "…" lands where the text ends,
+    // then lay right-to-left text out for the terminal.
+    bidi::visual(&truncate(text, width)).into_owned()
+}
+
+fn truncate(text: &str, width: usize) -> Cow<'_, str> {
     if text.width() <= width {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
     if width == 0 {
-        return String::new();
+        return Cow::Borrowed("");
     }
     let mut out = String::new();
     let mut used = 0;
@@ -37,7 +46,7 @@ pub fn fit(text: &str, width: usize) -> String {
         used += w;
     }
     out.push('…');
-    out
+    Cow::Owned(out)
 }
 
 /// A rectangle of at most `width` x `height`, centred in `area`.

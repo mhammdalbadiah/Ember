@@ -33,6 +33,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     let area = frame.area();
     frame.render_widget(Block::new().style(theme.background()), area);
     app.hits = Default::default();
+    if app.in_player() && area.width >= MIN_WIDTH && area.height >= MIN_HEIGHT {
+        player::backdrop(frame, app, &theme, area, now);
+    }
 
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let msg = Paragraph::new(vec![
@@ -122,6 +125,7 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             ("l", "library"),
             ("d", "devices"),
             ("tab", "lyrics/queue"),
+            ("t", "theme"),
             ("?", "help"),
             ("q", "quit"),
         ]

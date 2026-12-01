@@ -10,21 +10,25 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Paragraph},
 };
-use ratatui_image::Image;
 
 use super::{logo, widgets};
 use crate::{
     engine::Repeat,
     tui::{
-        app::{App, Panel},
+        app::{App, ArtKey, ArtKind, Panel},
+        art,
+        color::Rgb,
+        look::Look,
         lyrics::Lyrics,
         playback::{PlayStatus, format_time},
-        theme::Theme,
+        theme::{self, Theme},
     },
 };
 
 /// Side-by-side layout from this width.
 const WIDE: u16 = 96;
+/// Columns of Flow's neighbouring covers that peek out.
+const PEEK: u16 = 7;
 
 pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
     let area = widgets::inset(area, 2, 1);
@@ -32,19 +36,48 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
         draw_idle(frame, app, theme, area, now);
         return;
     }
+    let look = app.look;
+    let glass = look == Look::Glass && theme.bg.is_some();
+
+    // Wave: the bars take the bottom of the screen.
+    let area = if look == Look::Wave {
+        let bars = match area.height {
+            26.. => 7,
+            20.. => 5,
+            16.. => 3,
+            _ => 0,
+        };
+        let [rest, bar_area] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(bars)]).areas(area);
+        draw_bars(frame, app, theme, bar_area, now);
+        rest
+    } else {
+        area
+    };
 
     if area.width >= WIDE && area.height >= 18 {
         let [left, _, right] = Layout::horizontal([
-            Constraint::Percentage(46),
+            Constraint::Percentage(if look == Look::Flow { 50 } else { 46 }),
             Constraint::Length(3),
             Constraint::Min(20),
         ])
         .areas(area);
+        let (left, right) = if glass {
+            frost(frame, app, theme, left, now);
+            frost(frame, app, theme, right, now);
+            (widgets::inset(left, 3, 1), widgets::inset(right, 3, 1))
+        } else {
+            (left, right)
+        };
         // Cover on top, details under it, both on the cover's width.
         let [cover, details] =
             Layout::vertical([Constraint::Min(4), Constraint::Length(9)]).areas(left);
-        let slot = draw_cover(frame, app, theme, cover);
-        let width = slot.width.max(44).min(left.width);
+        let slot = match look {
+            Look::Vinyl => draw_vinyl(frame, app, theme, cover, now),
+            Look::Flow => draw_flow_cover(frame, app, theme, cover, now),
+            Look::Wave | Look::Glass => draw_cover(frame, app, theme, cover, now),
+        };
+        let width = slot.width.max(48).min(left.width);
         let details = Rect {
             x: left.x + (left.width - width) / 2,
             width,
@@ -61,6 +94,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             Constraint::Min(0),
         ])
         .areas(area);
+        let (top, panel) = if glass {
+            frost(frame, app, theme, top, now);
+            if panel.height >= 4 {
+                frost(frame, app, theme, panel, now);
+            }
+            (widgets::inset(top, 2, 1), widgets::inset(panel, 2, 1))
+        } else {
+            (top, panel)
+        };
+        let top_height = top.height;
         let cover_width = if area.width >= 64 { top_height * 2 } else { 0 };
         let [cover, _, details] = Layout::horizontal([
             Constraint::Length(cover_width),
@@ -69,7 +112,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
         ])
         .areas(top);
         if cover_width > 0 {
-            draw_cover(frame, app, theme, cover);
+            if look == Look::Vinyl {
+                draw_vinyl(frame, app, theme, cover, now);
+            } else {
+                draw_cover(frame, app, theme, cover, now);
+            }
         }
         let details = Rect {
             y: details.y + details.height.saturating_sub(9) / 2,
@@ -81,6 +128,194 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             draw_panel(frame, app, theme, panel, now);
         }
     }
+}
+
+// ---- theme backgrounds ---------------------------------------------------
+
+/// Paint behind the whole screen: Wave's glow or Glass's blurred cover.
+/// Only when Ember paints the background (not with `--transparent`).
+pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+    let Some(base) = theme.bg else { return };
+    if app.playback.track.is_none() {
+        return;
+    }
+    let (w, h) = (f32::from(area.width.max(1)), f32::from(area.height.max(1)));
+    match app.look {
+        Look::Wave => {
+            let buf = frame.buffer_mut();
+            for y in area.top()..area.bottom() {
+                let down = f32::from(y - area.y) / h;
+                for x in area.left()..area.right() {
+                    // Strongest at the bottom middle, like light from below.
+                    let across = (f32::from(x - area.x) / w - 0.5).abs() * 2.0;
+                    let glow = down.powf(2.2) * (1.0 - 0.45 * across);
+                    let c = base.mix(theme.accent, 0.02 + 0.30 * glow);
+                    buf[(x, y)].set_bg(c.into());
+                }
+            }
+        }
+        Look::Glass => {
+            let Some(cover) = &app.cover else { return };
+            let accent = cover.cover.accent.unwrap_or(theme::DEFAULT_ACCENT);
+            let t = ease(app.change_progress(now));
+            let from = app.backdrop_from.as_ref().filter(|_| t < 1.0);
+            let buf = frame.buffer_mut();
+            for y in area.top()..area.bottom() {
+                let fy = f32::from(y - area.y) / h;
+                for x in area.left()..area.right() {
+                    let fx = f32::from(x - area.x) / w;
+                    let mut c = cover.cover.backdrop.at(fx, fy);
+                    if let Some(from) = from {
+                        c = from.backdrop.at(fx, fy).mix(c, t);
+                    }
+                    buf[(x, y)].set_bg(theme::glass_tint(c, accent).into());
+                }
+            }
+        }
+        Look::Flow | Look::Vinyl => {}
+    }
+}
+
+/// A frosted panel: lighter than what's behind it, with a pale rim.
+fn frost(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+    if area.width < 4 || area.height < 3 {
+        return;
+    }
+    let _ = (app, now);
+    let white = Rgb(255, 255, 255);
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            let behind = match cell.bg {
+                ratatui::style::Color::Rgb(r, g, b) => Rgb(r, g, b),
+                _ => theme.base(),
+            };
+            cell.set_bg(theme::frosted(behind).into());
+        }
+    }
+    let rim = theme.base().mix(white, 0.32).mix(theme.accent, 0.2);
+    frame.render_widget(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(rim.into())),
+        area,
+    );
+}
+
+fn ease(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// Wave's bars, from the bottom up in eighths of a cell.
+fn draw_bars(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+    if area.height == 0 || area.width < 4 {
+        return;
+    }
+    const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    let count = usize::from(area.width / 2);
+    let seed = app.playback.track.as_ref().map_or(0, |t| {
+        t.uri
+            .bytes()
+            .fold(7u64, |h, b| h.wrapping_mul(31) ^ u64::from(b))
+    });
+    let t = app.playback.position(now) as f32 / 1000.0;
+    let bars = art::wave_bars(count, t, seed, app.playback.is_playing());
+    let rows = area.height;
+    let buf = frame.buffer_mut();
+    for (i, level) in bars.iter().enumerate() {
+        let x = area.x + (i as u16) * 2 + (area.width % 2);
+        let total = (level * f32::from(rows) * 8.0).round() as u16;
+        for r in 0..rows {
+            let y = area.bottom() - 1 - r;
+            let filled = total.saturating_sub(r * 8).min(8);
+            if filled == 0 {
+                break;
+            }
+            let up = f32::from(r) / f32::from(rows.max(1));
+            let colour = theme.accent.mix(theme.text, 0.1 + up * 0.35);
+            buf[(x, y)]
+                .set_symbol(EIGHTHS[usize::from(filled)])
+                .set_fg(colour.into());
+        }
+    }
+}
+
+// ---- covers --------------------------------------------------------------
+
+/// Flow: the cover with the last song's and the next one's peeking out
+/// either side. Returns the main cover's area.
+fn draw_flow_cover(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) -> Rect {
+    let room = area.width.saturating_sub(2 * (PEEK + 1));
+    let height = area.height.min(room / 2).max(1);
+    if !app.covers_enabled || height < 8 {
+        return draw_cover(frame, app, theme, area, now);
+    }
+    let slot = widgets::centered(area, height * 2, height);
+    let side_height = (height * 3 / 4).max(2);
+    let y = slot.y + (height - side_height) / 2;
+    let (before, after) = app.neighbours();
+    let before = before.and_then(|t| t.art_url.clone());
+    let after = after.and_then(|t| t.art_url.clone());
+    for (url, kind, x) in [
+        (before, ArtKind::Before, slot.x.saturating_sub(PEEK + 1)),
+        (after, ArtKind::After, slot.right() + 1),
+    ] {
+        let Some(url) = url.filter(|u| app.has_cover(u)) else {
+            continue;
+        };
+        let size = Size::new(PEEK, side_height);
+        let hidden = app.overlay.is_some() && app.cover_blocks_overlays;
+        if let Some([protocol]) = app.art(ArtKey { url, size, kind })
+            && !hidden
+        {
+            let at = Rect::new(x, y, protocol.size().width, protocol.size().height);
+            frame.render_widget(protocol, at.intersection(area));
+        }
+    }
+    draw_cover(frame, app, theme, slot, now)
+}
+
+/// Vinyl: the cover as the label of a record that turns with the song.
+/// Shows the plain cover until the record is ready.
+fn draw_vinyl(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) -> Rect {
+    let height = area.height.min(area.width / 2).max(1);
+    let size = Size::new(height * 2, height);
+    let slot = widgets::centered(area, size.width, size.height);
+    let Some(url) = app.cover.as_ref().map(|c| c.url.clone()) else {
+        return draw_cover(frame, app, theme, area, now);
+    };
+    let hidden = app.overlay.is_some() && app.cover_blocks_overlays;
+    // Sixel and iTerm2 resend the whole picture for every frame: the record
+    // stays still there.
+    let index = if app.logo_animated {
+        art::vinyl_frame(app.playback.position(now))
+    } else {
+        0
+    };
+    if let Some(frames) = app.art(ArtKey {
+        url,
+        size,
+        kind: ArtKind::Vinyl,
+    }) && let Some(protocol) = frames.get(index).or_else(|| frames.first())
+    {
+        if !hidden {
+            let ps = protocol.size();
+            frame.render_widget(protocol, widgets::centered(slot, ps.width, ps.height));
+        }
+        return slot;
+    }
+    draw_cover(frame, app, theme, area, now)
 }
 
 fn draw_idle(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
@@ -120,31 +355,24 @@ fn draw_idle(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: I
 
 /// The cover, centred and as large as fits (cells are about twice as tall
 /// as they are wide). Returns the area it occupies.
-fn draw_cover(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) -> Rect {
+fn draw_cover(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) -> Rect {
     let height = area.height.min(area.width / 2).max(1);
     let size = Size::new(height * 2, height);
     let slot = widgets::centered(area, size.width, size.height);
 
-    let encoded = app
-        .cover
-        .as_ref()
-        .and_then(|c| c.encoded.as_ref())
-        .filter(|(s, p)| {
-            // Use an older encoding while a new size is prepared, if it fits.
-            let ps = p.size();
-            *s == size || (ps.width <= slot.width && ps.height <= slot.height)
-        });
+    let room = Size::new(slot.width, slot.height);
+    let shown = app.cover.as_ref().and_then(|c| c.shown(size, room, now));
 
     if app.cover.is_some() && app.covers_enabled {
         app.hits.cover = Some(size);
     }
     // Sixel and iTerm2 images can't be drawn over, so hide them under pop-ups.
     let hidden = app.overlay.is_some() && app.cover_blocks_overlays;
-    match encoded {
-        Some((_, protocol)) if !hidden => {
+    match shown {
+        Some(protocol) if !hidden => {
             let ps = protocol.size();
             let at = widgets::centered(slot, ps.width, ps.height);
-            frame.render_widget(Image::new(protocol), at);
+            frame.render_widget(protocol, at);
         }
         _ => {
             // Placeholder: a frame in the accent colour with a note.
