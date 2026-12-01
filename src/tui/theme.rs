@@ -39,10 +39,17 @@ pub struct Theme {
 
 impl Theme {
     pub fn new(accent: Rgb, paint_background: bool) -> Self {
-        let bg = BASE_BG.mix(accent, 0.07);
+        let bg = plain_background(accent);
+        let mut theme = Self::on(accent, bg);
+        theme.bg = paint_background.then_some(bg);
+        theme
+    }
+
+    /// Colours for drawing on `bg`, so faded text fades into it.
+    pub fn on(accent: Rgb, bg: Rgb) -> Self {
         Self {
             accent,
-            bg: paint_background.then_some(bg),
+            bg: Some(bg),
             surface: BASE_BG.mix(accent, 0.13),
             text: TEXT,
             subtle: TEXT.mix(bg, 0.35),
@@ -81,6 +88,30 @@ impl Theme {
     pub fn faded(&self, t: f32) -> Color {
         self.text.mix(self.base(), t).into()
     }
+}
+
+/// The background for an accent colour.
+pub fn plain_background(accent: Rgb) -> Rgb {
+    BASE_BG.mix(accent, 0.07)
+}
+
+/// Glass: blurred art darkened enough for text, even faded lyrics, to read
+/// on it. The colour stays; the brightness is capped.
+pub fn glass_tint(c: Rgb, accent: Rgb) -> Rgb {
+    const MAX_LUMINANCE: f32 = 0.05;
+    let base = plain_background(accent);
+    let dark = c.mix(base, 0.5);
+    let l = dark.luminance();
+    if l <= MAX_LUMINANCE {
+        dark
+    } else {
+        dark.mix(base, ((l - MAX_LUMINANCE) / l).min(0.92))
+    }
+}
+
+/// Glass's frosted panels: a little lighter than what's behind.
+pub fn frosted(c: Rgb) -> Rgb {
+    c.mix(Rgb(255, 255, 255), 0.06)
 }
 
 /// An accent colour that eases from one value to the next.
@@ -124,6 +155,13 @@ impl AccentFade {
             1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
         };
         self.from.mix(self.to, eased)
+    }
+
+    /// How far into the current change, 0 to 1 (1 when settled).
+    pub fn progress(&self, now: Instant) -> f32 {
+        self.started.map_or(1.0, |s| {
+            (now.saturating_duration_since(s).as_secs_f32() / FADE.as_secs_f32()).min(1.0)
+        })
     }
 
     pub fn is_animating(&self, now: Instant) -> bool {

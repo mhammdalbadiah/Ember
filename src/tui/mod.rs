@@ -5,10 +5,13 @@
 //! the effects it asks for, and redraws only when something changed.
 
 mod app;
+mod art;
 mod bidi;
 mod color;
 mod input;
+mod kitty;
 mod logo;
+mod look;
 mod lyrics;
 mod media;
 mod palette;
@@ -17,6 +20,7 @@ mod theme;
 mod view;
 
 pub use bidi::BidiMode;
+pub use look::Look;
 
 use std::{
     io::{self, Write},
@@ -73,6 +77,8 @@ pub struct Options {
     pub paint_background: bool,
     pub mouse: bool,
     pub bidi: BidiMode,
+    /// A theme for this run only, instead of the saved one.
+    pub look: Option<Look>,
 }
 
 impl Default for Options {
@@ -82,6 +88,7 @@ impl Default for Options {
             paint_background: true,
             mouse: true,
             bidi: BidiMode::Auto,
+            look: None,
         }
     }
 }
@@ -120,9 +127,12 @@ async fn event_loop(
     picker: Option<Picker>,
 ) -> io::Result<()> {
     let custom_client_id = config.uses_custom_client_id();
+    let theme_file = config.paths.theme_file();
     let (engine, mut engine_events) = engine::spawn(config);
     let (loaded_tx, mut loaded_rx) = mpsc::unbounded_channel();
-    let media = Media::new(loaded_tx, picker);
+    // Ghostty and kitty inflate compressed images; others may not.
+    let compress = speaks_kitty_graphics(&|name: &str| std::env::var(name).ok());
+    let media = Media::new(loaded_tx, picker, compress);
     if let Some(protocol) = media.graphics_protocol() {
         log::info!("drawing covers with the {protocol} graphics protocol");
     }
@@ -131,6 +141,7 @@ async fn event_loop(
         media.covers_enabled(),
         options.paint_background,
     );
+    app.look = options.look.unwrap_or_else(|| Look::load(&theme_file));
     app.graphics = media.graphics_protocol().is_some();
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
     app.logo_animated = !app.cover_blocks_overlays;
@@ -146,6 +157,9 @@ async fn event_loop(
         terminal.draw(|frame| view::draw(frame, &mut app, now))?;
         if let Some(job) = app.wanted_encoding() {
             media.encode_cover(job.url, job.cover, job.size, job.from);
+        }
+        for job in app.wanted_art() {
+            media.encode_art(job);
         }
         if let Some(size) = app.wanted_logo_encoding() {
             media.encode_logo(size, logo_background, app.logo_animated);
@@ -183,7 +197,17 @@ async fn event_loop(
                 Effect::SetTitle(title) => {
                     let _ = execute!(io::stdout(), SetTitle(title));
                 }
+                Effect::SaveLook(look) => {
+                    let path = theme_file.clone();
+                    tokio::task::spawn_blocking(move || look.save(&path));
+                }
             }
+        }
+        // Free the terminal's copies of images Ember no longer shows.
+        let freed = kitty::take_freed();
+        if !freed.is_empty() {
+            let mut out = io::stdout();
+            let _ = out.write_all(freed.as_bytes()).and_then(|()| out.flush());
         }
         if app.quitting() {
             break;

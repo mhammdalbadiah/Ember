@@ -810,6 +810,7 @@ dependencies = [
  "crossterm",
  "directories",
  "env_logger",
+ "flate2",
  "image",
  "librespot-connect",
  "librespot-core",

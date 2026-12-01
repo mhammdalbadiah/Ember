@@ -32,6 +32,8 @@ unicode-width = "0.2"
 # Right-to-left lyrics: reorder lines and join Arabic letters (see src/tui/bidi.rs)
 unicode-bidi = "0.3.18"
 ar-reshaper = "1.5.0"
+# Compressed kitty images for the animated theme art (see src/tui/kitty.rs)
+flate2 = "1"
 
 # Command line
 clap = { version = "4", features = ["derive", "env"] }

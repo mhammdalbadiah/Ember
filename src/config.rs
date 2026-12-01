@@ -86,6 +86,11 @@ impl AppPaths {
         self.data_dir.join("client_id")
     }
 
+    /// The chosen player theme.
+    pub fn theme_file(&self) -> PathBuf {
+        self.data_dir.join("theme")
+    }
+
     pub fn credentials_file(&self) -> PathBuf {
         // librespot's cache writes `credentials.json` inside the data dir.
         self.data_dir.join("credentials.json")

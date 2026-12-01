@@ -5,7 +5,7 @@
 //! instant and makes the behaviour testable without a terminal.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -18,11 +18,13 @@ use ratatui::layout::{Position, Rect, Size};
 use ratatui_image::protocol::Protocol;
 
 use super::{
+    color::Rgb,
     input::Input,
+    look::Look,
     lyrics::Lyrics,
-    media::{self, Cover, Loaded},
+    media::{self, Cover, Loaded, Picture},
     playback::{PlayStatus, Playback},
-    theme::{AccentFade, DEFAULT_ACCENT, Theme},
+    theme::{self, AccentFade, DEFAULT_ACCENT, Theme},
 };
 use crate::{
     config::{DASHBOARD_URL, is_valid_client_id, redirect_uri},
@@ -55,6 +57,7 @@ pub enum Effect {
     OpenUrl(String),
     Copy(String),
     SetTitle(String),
+    SaveLook(Look),
 }
 
 /// What the right-hand panel shows.
@@ -68,11 +71,27 @@ pub enum Panel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Overlay {
     Search(Search),
-    Library { filter: Input, selected: usize },
-    Devices { selected: usize },
-    Link { input: Input, error: Option<String> },
-    ClientId { input: Input, error: Option<String> },
+    Library {
+        filter: Input,
+        selected: usize,
+    },
+    Devices {
+        selected: usize,
+    },
+    Link {
+        input: Input,
+        error: Option<String>,
+    },
+    ClientId {
+        input: Input,
+        error: Option<String>,
+    },
     Help,
+    /// The theme picker. Moving previews; esc goes back to `original`.
+    Themes {
+        selected: usize,
+        original: Look,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -103,7 +122,7 @@ pub struct Notice {
 pub struct CoverState {
     pub url: String,
     pub cover: Arc<Cover>,
-    pub encoded: Option<(Size, Protocol)>,
+    pub encoded: Option<(Size, Picture)>,
     pub pending: Option<Size>,
     /// The cross-fade from the previous song's cover, while it runs.
     pub fade: Option<CoverFade>,
@@ -113,16 +132,16 @@ pub struct CoverState {
 /// blended into it.
 pub struct CoverFade {
     pub from: Arc<Cover>,
-    pub from_encoded: Option<(Size, Protocol)>,
+    pub from_encoded: Option<(Size, Picture)>,
     /// In-between frames, and when they started playing.
-    pub frames: Vec<Protocol>,
+    pub frames: Vec<Picture>,
     pub started: Option<Instant>,
 }
 
 impl CoverState {
     /// What to draw now for a cover of `size` cells in a slot of `room`.
-    pub fn shown(&self, size: Size, room: Size, now: Instant) -> Option<&Protocol> {
-        let fits = |(s, p): &(Size, Protocol)| {
+    pub fn shown(&self, size: Size, room: Size, now: Instant) -> Option<&Picture> {
+        let fits = |(s, p): &(Size, Picture)| {
             // An older encoding is fine while a new size is prepared, if it fits.
             let ps = p.size();
             *s == size || (ps.width <= room.width && ps.height <= room.height)
@@ -156,6 +175,35 @@ impl CoverState {
         })
     }
 }
+
+/// Theme pictures made from a cover, encoded at a size in cells.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArtKey {
+    pub url: String,
+    pub size: Size,
+    pub kind: ArtKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArtKind {
+    /// Every frame of the turning record.
+    Vinyl,
+    /// The song before, peeking out left of the cover.
+    Before,
+    /// The song after, peeking out on the right.
+    After,
+}
+
+/// Theme art to make: from this cover, on this background.
+pub struct ArtJob {
+    pub key: ArtKey,
+    pub cover: Arc<Cover>,
+    pub background: Option<Rgb>,
+    pub accent: Rgb,
+}
+
+/// Theme art kept at once; a record is 24 images, so few are kept.
+const ART_CACHE: usize = 6;
 
 /// A cover to encode for the terminal.
 pub struct CoverJob {
@@ -206,6 +254,10 @@ pub struct App {
     pub logo_animated: bool,
     /// Why the last sign-in failed, shown on the sign-in screen.
     pub sign_in_error: Option<String>,
+    /// The player theme.
+    pub look: Look,
+    /// The previous song's cover, which Glass's backdrop blends away from.
+    pub backdrop_from: Option<Arc<Cover>>,
     pub hits: Hits,
     pub started: Instant,
     paint_background: bool,
@@ -218,6 +270,10 @@ pub struct App {
     /// Cover and lyrics already on their way, so they aren't asked for twice.
     cover_loading: Option<String>,
     lyrics_loading: Option<String>,
+    art: HashMap<ArtKey, Vec<Picture>>,
+    art_order: VecDeque<ArtKey>,
+    art_pending: HashSet<ArtKey>,
+    art_wanted: Vec<ArtKey>,
     effects: Vec<Effect>,
     quitting: bool,
 }
@@ -243,6 +299,8 @@ impl App {
             logo: LogoState::default(),
             logo_animated: true,
             sign_in_error: None,
+            look: Look::default(),
+            backdrop_from: None,
             hits: Hits::default(),
             started: Instant::now(),
             paint_background,
@@ -253,13 +311,28 @@ impl App {
             history: Vec::new(),
             cover_loading: None,
             lyrics_loading: None,
+            art: HashMap::new(),
+            art_order: VecDeque::new(),
+            art_pending: HashSet::new(),
+            art_wanted: Vec::new(),
             effects: Vec::new(),
             quitting: false,
         }
     }
 
     pub fn theme(&self, now: Instant) -> Theme {
-        Theme::new(self.accent.current(now), self.paint_background)
+        let accent = self.accent.current(now);
+        // Glass draws on the blurred cover: fade text towards its middle.
+        if self.look == Look::Glass
+            && self.paint_background
+            && self.in_player()
+            && let Some(cover) = &self.cover
+        {
+            let middle = cover.cover.backdrop.at(0.5, 0.5);
+            let target = cover.cover.accent.unwrap_or(DEFAULT_ACCENT);
+            return Theme::on(accent, theme::frosted(theme::glass_tint(middle, target)));
+        }
+        Theme::new(accent, self.paint_background)
     }
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
@@ -543,6 +616,7 @@ impl App {
 
     fn show_cover(&mut self, url: String, cover: Arc<Cover>, now: Instant) {
         self.accent.set(cover.accent.unwrap_or(DEFAULT_ACCENT), now);
+        self.backdrop_from = self.cover.as_ref().map(|c| c.cover.clone());
         // Fade from what's on screen now: the last cover, or the start of a
         // fade that hasn't had its frames yet.
         let fade = self.cover.take().and_then(|old| match old.fade {
@@ -611,6 +685,19 @@ impl App {
                     }
                 }
             }
+            Loaded::Art { key, frames } => {
+                self.art_pending.remove(&key);
+                if !frames.is_empty() {
+                    if self.art.insert(key.clone(), frames).is_none() {
+                        self.art_order.push_back(key);
+                    }
+                    while self.art_order.len() > ART_CACHE {
+                        if let Some(old) = self.art_order.pop_front() {
+                            self.art.remove(&old);
+                        }
+                    }
+                }
+            }
             Loaded::Logo { size, frames } => {
                 if self.logo.pending == Some(size) {
                     self.logo.pending = None;
@@ -652,6 +739,59 @@ impl App {
             size,
             from,
         })
+    }
+
+    /// Theme art for the view: there already, or asked for (and `None`).
+    pub fn art(&mut self, key: ArtKey) -> Option<&[Picture]> {
+        if !self.covers_enabled {
+            return None;
+        }
+        if !self.art.contains_key(&key) {
+            if !self.art_pending.contains(&key) && !self.art_wanted.contains(&key) {
+                self.art_wanted.push(key);
+            }
+            return None;
+        }
+        self.art.get(&key).map(Vec::as_slice)
+    }
+
+    /// After drawing: theme art to make, for covers that have loaded.
+    pub fn wanted_art(&mut self) -> Vec<ArtJob> {
+        let wanted = std::mem::take(&mut self.art_wanted);
+        wanted
+            .into_iter()
+            .filter_map(|key| {
+                let cover = self.cover_cache.get(&key.url)?.clone();
+                let accent = cover.accent.unwrap_or(DEFAULT_ACCENT);
+                self.art_pending.insert(key.clone());
+                Some(ArtJob {
+                    background: self
+                        .paint_background
+                        .then(|| theme::plain_background(accent)),
+                    accent,
+                    cover,
+                    key,
+                })
+            })
+            .collect()
+    }
+
+    /// A cover that's loaded (or on screen), for theme art.
+    pub fn has_cover(&self, url: &str) -> bool {
+        self.cover_cache.get(url).is_some()
+    }
+
+    /// Songs either side of this one, for Flow.
+    pub fn neighbours(&self) -> (Option<&TrackInfo>, Option<&TrackInfo>) {
+        (
+            self.history.last(),
+            self.queue.as_ref().and_then(|q| q.first()),
+        )
+    }
+
+    /// How far the colours are into the change to this song, 0 to 1.
+    pub fn change_progress(&self, now: Instant) -> f32 {
+        self.accent.progress(now)
     }
 
     /// After drawing: the logo size to encode, if not already done or underway.
@@ -753,6 +893,13 @@ impl App {
                 self.command(Command::PlayLikedSongs);
             }
             KeyCode::Char('?') | KeyCode::F(1) => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('t') => {
+                let selected = Look::ALL.iter().position(|l| *l == self.look).unwrap_or(0);
+                self.overlay = Some(Overlay::Themes {
+                    selected,
+                    original: self.look,
+                });
+            }
             KeyCode::Char('X') => self.command(Command::SignOut),
             _ => {}
         }
@@ -822,6 +969,9 @@ impl App {
             return;
         };
         if key.code == KeyCode::Esc {
+            if let Overlay::Themes { original, .. } = overlay {
+                self.look = *original;
+            }
             self.overlay = None;
             return;
         }
@@ -832,6 +982,23 @@ impl App {
             || (ctrl && matches!(key.code, KeyCode::Char('n' | 'j')));
 
         match overlay {
+            Overlay::Themes { selected, .. } => {
+                if up || down || matches!(key.code, KeyCode::Char('j' | 'k')) {
+                    let up = up || key.code == KeyCode::Char('k');
+                    *selected = step(*selected, Look::ALL.len(), up);
+                    self.look = Look::ALL[*selected];
+                } else if let KeyCode::Char(c @ '1'..='4') = key.code {
+                    *selected = usize::from(c as u8 - b'1');
+                    self.look = Look::ALL[*selected];
+                } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('t')) {
+                    self.overlay = None;
+                    self.effects.push(Effect::SaveLook(self.look));
+                    let name = self.look.name();
+                    self.info(format!("{name} theme saved."), now);
+                } else if key.code == KeyCode::Char('q') {
+                    self.overlay = None;
+                }
+            }
             Overlay::Help => {
                 if matches!(key.code, KeyCode::Char('?' | 'q') | KeyCode::Enter) {
                     self.overlay = None;
@@ -1120,8 +1287,14 @@ fn step(selected: usize, len: usize, up: bool) -> usize {
 /// Redraw often enough for smooth motion, but no more.
 fn frame_interval(app: &App, now: Instant) -> Duration {
     // Colour and cover fades get a smooth frame rate; the rest is calmer.
+    let playing = app.playback.is_playing() && app.in_player();
     if app.accent.is_animating(now) || app.cover.as_ref().is_some_and(|c| c.fading(now)) {
         Duration::from_millis(33)
+    } else if playing && app.look == Look::Wave {
+        Duration::from_millis(50)
+    } else if playing && app.look == Look::Vinyl && app.logo_animated {
+        // One frame of the record per tick.
+        Duration::from_millis(u64::from(super::art::VINYL_FRAME_MS))
     } else if app.playback.is_playing() && app.overlay.is_none() {
         Duration::from_millis(100)
     } else {
@@ -1308,6 +1481,27 @@ mod tests {
         );
         assert_eq!(app.queue.as_ref().unwrap().len(), 1);
         assert_eq!(app.queue.as_ref().unwrap()[0].uri, "spotify:track:c");
+    }
+
+    #[test]
+    fn theme_picker_previews_keeps_and_cancels() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        app.take_effects();
+        assert_eq!(app.look, Look::Flow);
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.look, Look::Vinyl, "moving previews");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.look, Look::Flow, "esc puts it back");
+        assert!(app.overlay.is_none());
+
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.look, Look::Glass);
+        assert!(app.take_effects().contains(&Effect::SaveLook(Look::Glass)));
     }
 
     #[test]

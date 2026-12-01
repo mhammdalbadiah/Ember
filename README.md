@@ -9,9 +9,18 @@ A fast, beautiful Spotify player for your terminal, written in Rust.
 - **Album art in the terminal.** Real pixels in kitty, WezTerm, Ghostty, foot,
   Konsole and iTerm2 (kitty, sixel or iTerm2 protocols); crisp half blocks
   everywhere else.
+- **Four themes** (press `t`): **Flow** shows the cover between the songs
+  before and after, **Vinyl** puts your album on a record spinning at
+  33⅓ RPM, **Wave** adds a warm glow and bars that move to the beat, and
+  **Glass** lays frosted panels over a blur of the album art.
 - **Colours that follow the music.** The accent colour is taken from the
-  cover (k-means clustering) and glides to the next one when the track
-  changes. Grey covers keep Ember's teal (`#00CED1`).
+  cover (k-means clustering) and glides to the next one over a second and a
+  half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`).
+- **Instant skips.** The next song (and its cover, colour and lyrics) is
+  loaded ahead of time, so `n` and `p` change the screen the moment you
+  press them.
+- **Arabic, Persian and Hebrew lyrics** read right to left with joined
+  letters, even in terminals that don't do this themselves (Ghostty, kitty).
 - **Synced lyrics** from [LRCLIB](https://lrclib.net), highlighted line by
   line and fading out around the current line. Plain lyrics scroll with the
   song.
@@ -94,11 +103,14 @@ page; approve Ember and switch back. You stay signed in between launches.
 | `o` | open a Spotify link (or just paste one) |
 | `d` | choose the device |
 | `tab` | switch between lyrics and up next |
+| `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
 | `?` | all keys |
 | `q` | quit (the music keeps playing in Spotify) |
 
 Options: `ember --transparent` keeps your terminal's background,
-`--no-covers` hides album art, `--no-mouse` keeps normal text selection.
+`--no-covers` hides album art, `--no-mouse` keeps normal text selection,
+`--theme vinyl` picks a theme for one run, and `--bidi off` leaves
+right-to-left text to the terminal (Konsole is detected automatically).
 
 ### Commands
 
@@ -165,6 +177,10 @@ src/
     app.rs           state and input handling; returns effects, does no I/O
     playback.rs      position extrapolation and smoothing
     media.rs         cover download/decode/encode and lyrics, off the UI task
+    look.rs          the four themes and the saved choice
+    art.rs           theme pictures: the record, Flow's neighbours, Glass's blur, Wave's bars
+    kitty.rs         small compressed kitty images for animated art (Ghostty, kitty)
+    bidi.rs          right-to-left layout and Arabic letter joining
     palette.rs       k-means accent colour from the cover
     lyrics.rs        LRCLIB client and LRC parser
     theme.rs color.rs  theme derived from the accent, colour maths

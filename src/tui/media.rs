@@ -5,11 +5,23 @@
 use std::{sync::Arc, time::Duration};
 
 use image::{DynamicImage, RgbaImage, imageops::FilterType};
-use ratatui::layout::Size;
-use ratatui_image::{Resize, picker::Picker, protocol::Protocol};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Rect, Size},
+    widgets::Widget,
+};
+use ratatui_image::{Image, Resize, picker::Picker, protocol::Protocol};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{color::Rgb, logo, lyrics, lyrics::Lyrics, palette};
+use super::{
+    app::{ArtJob, ArtKey, ArtKind},
+    art,
+    color::Rgb,
+    kitty::KittyImage,
+    logo, lyrics,
+    lyrics::Lyrics,
+    palette,
+};
 use crate::engine::TrackInfo;
 
 /// A decoded cover and the accent colour taken from it.
@@ -17,6 +29,33 @@ use crate::engine::TrackInfo;
 pub struct Cover {
     pub image: DynamicImage,
     pub accent: Option<Rgb>,
+    /// For the Glass theme.
+    pub backdrop: art::Backdrop,
+}
+
+/// An image ready to draw: from the general encoder, or the small
+/// compressed kind Ember sends itself to kitty-speaking terminals.
+pub enum Picture {
+    Encoded(Protocol),
+    Kitty(KittyImage),
+}
+
+impl Picture {
+    pub fn size(&self) -> Size {
+        match self {
+            Picture::Encoded(p) => p.size(),
+            Picture::Kitty(k) => k.size(),
+        }
+    }
+}
+
+impl Widget for &Picture {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        match self {
+            Picture::Encoded(p) => Image::new(p).render(area, buf),
+            Picture::Kitty(k) => k.render(area, buf),
+        }
+    }
 }
 
 /// Results of background work.
@@ -30,12 +69,17 @@ pub enum Loaded {
     Encoded {
         url: String,
         size: Size,
-        protocol: Option<Protocol>,
-        fade: Vec<Protocol>,
+        protocol: Option<Picture>,
+        fade: Vec<Picture>,
     },
     Lyrics {
         uri: String,
         lyrics: Lyrics,
+    },
+    /// Theme art (see [`ArtKey`]); empty when it couldn't be made.
+    Art {
+        key: ArtKey,
+        frames: Vec<Picture>,
     },
     /// The logo's animation frames encoded at a size in cells.
     Logo {
@@ -48,18 +92,34 @@ pub struct Media {
     http: reqwest::Client,
     tx: UnboundedSender<Loaded>,
     picker: Option<Picker>,
+    /// Kitty graphics: theme art goes out small, and compressed if `true`.
+    kitty: Option<bool>,
 }
 
 impl Media {
     /// `picker` is `None` when covers are turned off.
-    pub fn new(tx: UnboundedSender<Loaded>, picker: Option<Picker>) -> Self {
+    /// `kitty_compression`: the terminal is known to inflate `o=z` images.
+    pub fn new(
+        tx: UnboundedSender<Loaded>,
+        picker: Option<Picker>,
+        kitty_compression: bool,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(6))
             .user_agent(concat!("Ember/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
-        Self { http, tx, picker }
+        let kitty = picker
+            .as_ref()
+            .filter(|p| p.protocol_type() == ratatui_image::picker::ProtocolType::Kitty)
+            .map(|_| kitty_compression);
+        Self {
+            http,
+            tx,
+            picker,
+            kitty,
+        }
     }
 
     pub fn covers_enabled(&self) -> bool {
@@ -109,6 +169,7 @@ impl Media {
             return;
         };
         let tx = self.tx.clone();
+        let kitty = self.kitty;
         tokio::task::spawn_blocking(move || {
             let encode = |image: DynamicImage, resize: Resize| {
                 picker
@@ -118,21 +179,38 @@ impl Media {
             };
             // Scaled to fill the slot (small covers grow too), so the cover
             // and its fade frames, which are blended small, line up exactly.
-            let protocol = encode(
-                cover.image.clone(),
-                Resize::Scale(Some(FilterType::CatmullRom)),
-            );
-            let same_size = protocol.as_ref().map(Protocol::size);
+            let protocol = match kitty {
+                Some(compress) => {
+                    let font = picker.font_size();
+                    let (fw, fh) = (font.width, font.height);
+                    let (cells, pixels) = fit_cells(&cover.image, size, (fw, fh));
+                    let image = cover
+                        .image
+                        .resize_exact(pixels.0, pixels.1, FilterType::CatmullRom)
+                        .to_rgba8();
+                    Some(Picture::Kitty(KittyImage::new(&image, cells, compress)))
+                }
+                None => encode(
+                    cover.image.clone(),
+                    Resize::Scale(Some(FilterType::CatmullRom)),
+                )
+                .map(Picture::Encoded),
+            };
+            let same_size = protocol.as_ref().map(Picture::size);
             let fade = match (same_size, from) {
                 (Some(cells), Some(from)) => fade_frames(&from.image, &cover.image)
                     .into_iter()
-                    .filter_map(|frame| {
-                        encode(
+                    .filter_map(|frame| match kitty {
+                        Some(compress) => {
+                            Some(Picture::Kitty(KittyImage::new(&frame, cells, compress)))
+                        }
+                        None => encode(
                             DynamicImage::ImageRgba8(frame),
                             Resize::Scale(Some(FilterType::Triangle)),
                         )
+                        .filter(|p| p.size() == cells)
+                        .map(Picture::Encoded),
                     })
-                    .filter(|p| p.size() == cells)
                     .collect(),
                 _ => Vec::new(),
             };
@@ -142,6 +220,51 @@ impl Media {
                 protocol,
                 fade,
             });
+        });
+    }
+
+    /// Make and encode theme art: the record's frames or a neighbour cover.
+    pub fn encode_art(&self, job: ArtJob) {
+        let Some(picker) = self.picker.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let kitty = self.kitty;
+        tokio::task::spawn_blocking(move || {
+            let ArtJob {
+                key,
+                cover,
+                background,
+                accent,
+            } = job;
+            let images = match key.kind {
+                ArtKind::Vinyl => art::vinyl_frames(&cover.image, background, accent),
+                ArtKind::Before | ArtKind::After => {
+                    // The share of the cover that shows: cells are twice as
+                    // tall as wide, so a square cover is 2h cells wide.
+                    let visible = f32::from(key.size.width) / f32::from(key.size.height.max(1) * 2);
+                    let left = key.kind == ArtKind::Before;
+                    vec![art::side_cover(&cover.image, visible, left, background)]
+                }
+            };
+            let frames = images
+                .into_iter()
+                .filter_map(|image| match kitty {
+                    Some(compress) => {
+                        Some(Picture::Kitty(KittyImage::new(&image, key.size, compress)))
+                    }
+                    None => picker
+                        .new_protocol(
+                            DynamicImage::ImageRgba8(image),
+                            key.size,
+                            Resize::Scale(Some(FilterType::Triangle)),
+                        )
+                        .inspect_err(|e| log::debug!("theme art encoding failed: {e}"))
+                        .ok()
+                        .map(Picture::Encoded),
+                })
+                .collect();
+            let _ = tx.send(Loaded::Art { key, frames });
         });
     }
 
@@ -184,6 +307,27 @@ impl Media {
     }
 }
 
+/// Kitty covers are sent at most this many pixels across; the terminal
+/// scales them to their cells. Sharp on any screen, a fraction of the data.
+const KITTY_COVER_PIXELS: u32 = 640;
+
+/// The cells `image` fills inside `area` (keeping its shape), and the pixel
+/// size to send it at.
+fn fit_cells(image: &DynamicImage, area: Size, (fw, fh): (u16, u16)) -> (Size, (u32, u32)) {
+    let (fw, fh) = (f32::from(fw.max(1)), f32::from(fh.max(1)));
+    let (iw, ih) = (image.width().max(1) as f32, image.height().max(1) as f32);
+    let (aw, ah) = (f32::from(area.width) * fw, f32::from(area.height) * fh);
+    let scale = (aw / iw).min(ah / ih);
+    let (pw, ph) = (iw * scale, ih * scale);
+    let cells = Size::new(
+        ((pw / fw).round() as u16).clamp(1, area.width.max(1)),
+        ((ph / fh).round() as u16).clamp(1, area.height.max(1)),
+    );
+    let shrink = (KITTY_COVER_PIXELS as f32 / pw.max(ph)).min(1.0);
+    let pixels = (((pw * shrink) as u32).max(1), ((ph * shrink) as u32).max(1));
+    (cells, pixels)
+}
+
 /// In-between frames of a cover cross-fade, not counting either end.
 pub const FADE_FRAMES: usize = 5;
 /// Frames are blended this small; they're on screen for a moment only.
@@ -224,13 +368,30 @@ fn decode(bytes: &[u8]) -> Option<Arc<Cover>> {
         .inspect_err(|e| log::debug!("cover decoding failed: {e}"))
         .ok()?;
     let accent = palette::accent(&image);
-    Some(Arc::new(Cover { image, accent }))
+    let backdrop = art::Backdrop::new(&image);
+    Some(Arc::new(Cover {
+        image,
+        accent,
+        backdrop,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn kitty_covers_fill_their_cells_and_stay_small() {
+        let square = DynamicImage::ImageRgba8(RgbaImage::new(640, 640));
+        // A Retina screen: 20 x 40 pixel cells, a 60 x 30 cell slot.
+        let (cells, pixels) = fit_cells(&square, Size::new(60, 30), (20, 40));
+        assert_eq!(cells, Size::new(60, 30));
+        assert_eq!(pixels, (640, 640));
+        // A wide slot: the cover keeps its shape.
+        let (cells, _) = fit_cells(&square, Size::new(100, 20), (10, 20));
+        assert_eq!(cells, Size::new(40, 20));
+    }
 
     #[test]
     fn fade_goes_from_one_cover_to_the_other() {

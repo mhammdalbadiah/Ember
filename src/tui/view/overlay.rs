@@ -17,6 +17,7 @@ use crate::{
     tui::{
         app::{App, Overlay, filtered},
         input::Input,
+        look::Look,
         playback::format_time,
         theme::Theme,
     },
@@ -172,6 +173,7 @@ pub fn draw(
             );
         }
         Overlay::Help => draw_help(frame, theme, area),
+        Overlay::Themes { selected, .. } => draw_themes(frame, app, theme, area, *selected),
     }
 }
 
@@ -347,6 +349,7 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("o", "open a Spotify link (or paste one)"),
         ("d", "choose a device"),
         ("tab", "lyrics / up next"),
+        ("t", "theme: Flow, Vinyl, Wave, Glass"),
         ("X", "sign out"),
         ("q", "quit"),
     ];
@@ -363,4 +366,45 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), widgets::inset(inner, 0, 1));
+}
+
+/// The theme picker, docked on the right so the player shows the preview.
+fn draw_themes(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: usize) {
+    let height = (Look::ALL.len() as u16 * 3 + 4).min(area.height);
+    let width = 50.min(area.width);
+    let at = Rect {
+        x: area.right().saturating_sub(width + 2),
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let inner = widgets::modal(frame, theme, at, "Theme");
+    let [list, hint] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let mut lines = vec![Line::default()];
+    for (i, look) in Look::ALL.into_iter().enumerate() {
+        let chosen = i == selected;
+        let marker = if look == app.look { "● " } else { "○ " };
+        let name = Line::from(vec![
+            Span::styled(marker, theme.fg(theme.accent)),
+            Span::styled(format!("{}  ", i + 1), theme.fg(theme.muted)),
+            Span::styled(look.name(), widgets::bold().fg(theme.text.into())),
+        ]);
+        let blurb = Line::from(Span::styled(
+            format!(
+                "     {}",
+                widgets::fit(look.blurb(), list.width.saturating_sub(7) as usize)
+            ),
+            theme.fg(theme.subtle),
+        ));
+        lines.push(selectable(theme, name, chosen, list.width));
+        lines.push(selectable(theme, blurb, chosen, list.width));
+        lines.push(Line::default());
+    }
+    frame.render_widget(Paragraph::new(lines), list);
+    hints(
+        frame,
+        theme,
+        hint,
+        &[("↑↓", "preview"), ("enter", "keep"), ("esc", "cancel")],
+    );
 }
