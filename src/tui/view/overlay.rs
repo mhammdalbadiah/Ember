@@ -354,7 +354,7 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("o", "open a Spotify link (or paste one)"),
         ("d", "choose a device"),
         ("tab", "lyrics / up next"),
-        ("t", "theme: Flow, Vinyl, Wave, Glass"),
+        ("t", "theme: Flow, Vinyl, Wave, Glass, Cassette…"),
         ("click", "buttons, ♥, volume; drag the bar to seek"),
         ("X", "sign out"),
         ("q", "quit"),
@@ -376,7 +376,13 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
 
 /// The theme picker, docked on the right so the player shows the preview.
 fn draw_themes(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: usize) {
-    let height = (Look::ALL.len() as u16 * 3 + 4).min(area.height);
+    // Three rows a theme, or two when the window is short.
+    let per = if area.height >= Look::ALL.len() as u16 * 3 + 4 {
+        3
+    } else {
+        2
+    };
+    let height = (Look::ALL.len() as u16 * per + 4).min(area.height);
     let width = 50.min(area.width);
     let at = Rect {
         x: area.right().saturating_sub(width + 2),
@@ -404,7 +410,9 @@ fn draw_themes(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected
         ));
         lines.push(selectable(theme, name, chosen, list.width));
         lines.push(selectable(theme, blurb, chosen, list.width));
-        lines.push(Line::default());
+        if per == 3 {
+            lines.push(Line::default());
+        }
     }
     frame.render_widget(Paragraph::new(lines), list);
     hints(
