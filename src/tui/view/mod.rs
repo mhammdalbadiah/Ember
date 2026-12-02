@@ -18,7 +18,8 @@ use ratatui::{
 };
 
 use super::{
-    app::{App, NoticeKind},
+    app::{App, NoticeKind, SleepTimer},
+    color::Rgb,
     theme::Theme,
 };
 use crate::engine::ConnectionState;
@@ -27,6 +28,8 @@ use crate::engine::ConnectionState;
 /// cramped layout.
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 12;
+/// From this width a small window shows the compact player.
+const COMPACT_WIDTH: u16 = 24;
 
 pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     let theme = app.theme(now);
@@ -38,6 +41,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     }
 
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        // Too small for the player, but enough for the song and its progress.
+        if app.in_player()
+            && app.playback.track.is_some()
+            && area.width >= COMPACT_WIDTH
+            && area.height >= 2
+        {
+            player::draw_compact(frame, app, &theme, area, now);
+            draw_notice(frame, app, &theme, area, now);
+            return;
+        }
         let msg = Paragraph::new(vec![
             Line::styled("Ember", theme.accent_style()),
             Line::styled("Make the window a little bigger.", theme.fg(theme.subtle)),
@@ -60,11 +73,39 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     } else {
         sign_in::draw(frame, app, &theme, body, now);
     }
+    if let Some(t) = app.fade_in_level(now) {
+        fade_in(frame, &theme, body, t);
+    }
     draw_footer(frame, app, &theme, footer);
     if let Some(overlay) = &app.overlay {
         overlay::draw(frame, app, overlay, &theme, body, now);
     }
-    draw_notice(frame, app, &theme, body);
+    draw_notice(frame, app, &theme, body, now);
+}
+
+/// Fade `area` in: colours start near the plain background and ease to
+/// where they belong. Kitty image cells are left alone (their colour is the
+/// image's id); the cover has its own cross-fade.
+fn fade_in(frame: &mut Frame, theme: &Theme, area: Rect, t: f32) {
+    use ratatui::style::Color;
+    let eased = 1.0 - (1.0 - t).powi(3);
+    let hide = 1.0 - eased;
+    let base = theme.base();
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol().starts_with('\u{10EEEE}') || cell.symbol().starts_with('\x1b') {
+                continue;
+            }
+            if let Color::Rgb(r, g, b) = cell.fg {
+                cell.fg = Rgb(r, g, b).mix(base, hide).into();
+            }
+            if let Color::Rgb(r, g, b) = cell.bg {
+                cell.bg = Rgb(r, g, b).mix(base, hide * 0.7).into();
+            }
+        }
+    }
 }
 
 fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
@@ -95,15 +136,29 @@ fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Ins
             theme.fg(theme.muted),
         ));
     } else {
+        if let Some(sleep) = &app.sleep {
+            let label = match sleep {
+                SleepTimer::At { until, .. } => {
+                    let left = until.saturating_duration_since(now).as_secs().div_ceil(60);
+                    format!("☾ {left} min")
+                }
+                SleepTimer::EndOf(_) => "☾ end of song".to_owned(),
+            };
+            right.push(Span::styled(label, theme.fg(theme.accent)));
+            right.push(Span::styled("  ·  ", theme.fg(theme.border)));
+        }
         if let Some(device) = app.devices.iter().find(|d| d.is_active) {
             right.push(Span::styled("▸ ", theme.fg(theme.accent)));
-            right.push(Span::styled(device.name.clone(), theme.fg(theme.subtle)));
+            right.push(Span::styled(
+                widgets::fit(&device.name, 40),
+                theme.fg(theme.subtle),
+            ));
         }
         if let Some(user) = &app.username {
             if !right.is_empty() {
                 right.push(Span::styled("  ·  ", theme.fg(theme.border)));
             }
-            right.push(Span::styled(user.clone(), theme.fg(theme.muted)));
+            right.push(Span::styled(widgets::fit(user, 30), theme.fg(theme.muted)));
         }
     }
     frame.render_widget(
@@ -121,6 +176,7 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             ("space", "play"),
             ("n/p", "skip"),
             ("←→", "seek"),
+            ("f", "like"),
             ("/", "search"),
             ("l", "library"),
             ("d", "devices"),
@@ -168,12 +224,20 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 }
 
 /// A toast in the bottom-right corner.
-fn draw_notice(frame: &mut Frame, app: &App, theme: &Theme, body: Rect) {
+fn draw_notice(frame: &mut Frame, app: &App, theme: &Theme, body: Rect, now: Instant) {
     let Some(notice) = &app.notice else { return };
-    let colour = match notice.kind {
+    if body.height < 3 || body.width < 12 {
+        return;
+    }
+    // Fades in and out over what's behind it.
+    let opacity = notice.opacity(now);
+    let eased = 1.0 - (1.0 - opacity).powi(2);
+    let base = theme.base();
+    let show = |c: Rgb| base.mix(c, eased);
+    let colour = show(match notice.kind {
         NoticeKind::Info => theme.accent,
         NoticeKind::Error => theme.error,
-    };
+    });
     let max = body.width.saturating_sub(4).min(70) as usize;
     let text = widgets::fit(&notice.text, max.saturating_sub(6));
     let width = (unicode_width::UnicodeWidthStr::width(text.as_str()) + 6) as u16;
@@ -187,10 +251,10 @@ fn draw_notice(frame: &mut Frame, app: &App, theme: &Theme, body: Rect) {
     let block = ratatui::widgets::Block::bordered()
         .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(theme.fg(colour))
-        .style(theme.surface_style());
+        .style(ratatui::style::Style::new().bg(show(theme.surface).into()));
     let line = Line::from(vec![
         Span::styled("● ", theme.fg(colour)),
-        Span::styled(text, theme.fg(theme.text)),
+        Span::styled(text, theme.fg(show(theme.text))),
     ]);
     frame.render_widget(Paragraph::new(line).block(block), area);
 }

@@ -121,7 +121,10 @@ pub fn draw(
                         let marker = if d.is_active { "● " } else { "  " };
                         let line = Line::from(vec![
                             Span::styled(marker, theme.fg(theme.accent)),
-                            Span::styled(d.name.clone(), widgets::bold().fg(theme.text.into())),
+                            Span::styled(
+                                widgets::fit(&d.name, 36),
+                                widgets::bold().fg(theme.text.into()),
+                            ),
                             Span::styled(format!("  {}", d.kind), theme.fg(theme.muted)),
                         ]);
                         selectable(theme, line, i == *selected, list.width)
@@ -341,6 +344,8 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("0 – 9", "jump to 0 – 90 %"),
         ("+  -", "volume (or scroll)"),
         ("m", "mute"),
+        ("f", "like / unlike the song (♥)"),
+        ("z", "sleep timer: 15 – 90 min, end of song"),
         ("s", "shuffle"),
         ("r", "repeat: off, all, one"),
         ("/", "search"),
@@ -350,6 +355,7 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("d", "choose a device"),
         ("tab", "lyrics / up next"),
         ("t", "theme: Flow, Vinyl, Wave, Glass"),
+        ("click", "buttons, ♥, volume; drag the bar to seek"),
         ("X", "sign out"),
         ("q", "quit"),
     ];

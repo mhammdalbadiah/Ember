@@ -35,7 +35,8 @@ const CHUNK: usize = 4096;
 pub struct KittyImage {
     id: u32,
     size: Size,
-    transmit: String,
+    /// The image itself, until it has gone out.
+    transmit: Mutex<Option<String>>,
     sent: AtomicBool,
 }
 
@@ -52,14 +53,26 @@ impl KittyImage {
     /// `image` shown across `size` cells, scaled by the terminal.
     pub fn new(image: &RgbaImage, size: Size, compress: bool) -> Self {
         let id = rand::random::<u32>().max(1);
-        let raw = image.as_raw();
+        // Opaque images go out as RGB, a quarter less to send and keep.
+        let opaque = image.pixels().all(|p| p.0[3] == 255);
+        let rgb: Vec<u8>;
+        let raw: &[u8] = if opaque {
+            rgb = image
+                .pixels()
+                .flat_map(|p| [p.0[0], p.0[1], p.0[2]])
+                .collect();
+            &rgb
+        } else {
+            image.as_raw()
+        };
         let payload = if compress {
-            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            // Fast compression: a turn of the record is hundreds of images.
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
             // Writing into a Vec can't fail.
             let _ = z.write_all(raw);
             z.finish().unwrap_or_default()
         } else {
-            raw.clone()
+            raw.to_vec()
         };
         let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
         let mut transmit = String::with_capacity(encoded.len() + encoded.len() / CHUNK * 16 + 96);
@@ -69,7 +82,8 @@ impl KittyImage {
             if i == 0 {
                 let _ = write!(
                     transmit,
-                    "i={id},a=T,U=1,f=32,{}t=d,s={},v={},c={},r={},",
+                    "i={id},a=T,U=1,f={},{}t=d,s={},v={},c={},r={},",
+                    if opaque { 24 } else { 32 },
                     if compress { "o=z," } else { "" },
                     image.width(),
                     image.height(),
@@ -86,7 +100,7 @@ impl KittyImage {
         Self {
             id,
             size,
-            transmit,
+            transmit: Mutex::new(Some(transmit)),
             sent: AtomicBool::new(false),
         }
     }
@@ -102,7 +116,9 @@ impl KittyImage {
     /// Bytes this image sends to the terminal, once.
     #[cfg(test)]
     pub fn transmit_len(&self) -> usize {
-        self.transmit.len()
+        self.transmit
+            .lock()
+            .map_or(0, |t| t.as_ref().map_or(0, String::len))
     }
 }
 
@@ -135,7 +151,12 @@ impl Widget for &KittyImage {
     fn render(self, area: Rect, buf: &mut Buffer) {
         // The image goes out with the first cell the first time it's drawn;
         // after that only placeholders, which the terminal fills in.
-        let mut transmit = (!self.sent.swap(true, Ordering::Relaxed)).then_some(&self.transmit);
+        // It's dropped then: the terminal keeps its own copy.
+        let mut transmit = if self.sent.swap(true, Ordering::Relaxed) {
+            None
+        } else {
+            self.transmit.lock().ok().and_then(|mut t| t.take())
+        };
         let [extra, r, g, b] = self.id.to_be_bytes();
         let fg = Color::Rgb(r, g, b);
         let width = area.width.min(self.size.width).min(DIACRITICS.len() as u16);
@@ -152,14 +173,17 @@ impl Widget for &KittyImage {
                 };
                 symbol.clear();
                 if let Some(t) = transmit.take() {
-                    symbol.push_str(t);
+                    symbol.push_str(&t);
                 }
+                // Every cell names its own row, column and image. Cells
+                // without them inherit from the cell to their left, and
+                // Ghostty works that out when it draws: next to another
+                // image (the record's label over the record), they'd lose
+                // their place and show nothing.
                 symbol.push(PLACEHOLDER);
-                if x == 0 {
-                    symbol.push(diacritic(y));
-                    symbol.push(diacritic(0));
-                    symbol.push(diacritic(u16::from(extra)));
-                }
+                symbol.push(diacritic(y));
+                symbol.push(diacritic(x));
+                symbol.push(diacritic(u16::from(extra)));
                 cell.set_symbol(&symbol).set_fg(fg).set_diff_option(one);
             }
         }

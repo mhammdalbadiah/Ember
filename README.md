@@ -9,10 +9,13 @@ A fast, beautiful Spotify player for your terminal, written in Rust.
 - **Album art in the terminal.** Real pixels in kitty, WezTerm, Ghostty, foot,
   Konsole and iTerm2 (kitty, sixel or iTerm2 protocols); crisp half blocks
   everywhere else.
-- **Four themes** (press `t`): **Flow** shows the cover between the songs
-  before and after, **Vinyl** puts your album on a record spinning at
-  33⅓ RPM, **Wave** adds a warm glow and bars that move to the beat, and
-  **Glass** lays frosted panels over a blur of the album art.
+- **Four themes, four layouts** (press `t`): **Flow** centres the cover
+  between the songs before and after, with lyrics below; **Vinyl** puts
+  your album on a record turning slowly and smoothly on the right, lyrics
+  on the left; **Wave** sets the cover and song side by side on a stage
+  above the lyrics, with a warm glow and bars along the bottom; **Glass**
+  lays frosted panels over a blur of the album art. Switching themes or
+  songs fades in softly. See [Themes](#themes).
 - **Colours that follow the music.** The accent colour is taken from the
   cover (k-means clustering) and glides to the next one over a second and a
   half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`).
@@ -25,9 +28,16 @@ A fast, beautiful Spotify player for your terminal, written in Rust.
   line and fading out around the current line. Plain lyrics scroll with the
   song.
 - **Search, playlists, queue and devices** in pop-ups, all from the keyboard.
-- **Smooth.** The progress bar moves at half-cell precision between Spotify's
-  updates; every key press shows its effect immediately. Nothing slow runs on
-  the UI task, and Ember idles at zero CPU while paused.
+- **Smooth.** Every frame reaches the terminal as one synchronized update,
+  so covers and text never tear. Held keys and mouse drags are batched into
+  one frame, lyrics glide up line by line, and toasts fade in and out. The
+  clock, progress bar and lyrics change exactly on time, and nothing is
+  drawn in between, so Ember stays near zero CPU while a song plays.
+- **Like songs, sleep timer, mouse.** `f` adds the song to Liked Songs (♥),
+  `z` pauses after 15 to 90 minutes or at the end of the song, and the
+  buttons, heart and volume bar are clickable. Drag the progress bar to scrub.
+- **Fits any pane.** In a small window (a tmux split, a corner of the
+  screen) Ember shows a compact player: the song, the heart and the bar.
 - **Scriptable.** `ember next`, `ember play daft punk`, `ember status --json`
   and friends work without opening the player.
 
@@ -60,7 +70,23 @@ which is why Ember doesn't play audio itself by default. See
 
 ## Install
 
-Fedora (works in fish, bash and zsh):
+You need Rust 1.88 or newer. The commands below install it if you don't
+have it, then build Ember and put `ember` in `~/.cargo/bin`.
+
+### macOS (zsh, the default shell)
+
+```sh
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+cargo install --git https://github.com/mhammdalbadiah/Ember --locked
+ember
+```
+
+If `xcode-select` says the tools are already installed, carry on with the
+next line. Get the Spotify app from <https://www.spotify.com/download/>.
+
+### Fedora (fish, bash or zsh)
 
 ```sh
 sudo dnf install -y gcc git
@@ -74,21 +100,32 @@ cargo install --git https://github.com/mhammdalbadiah/Ember --locked
 ember
 ```
 
-That puts `ember` in `~/.cargo/bin`. To update later, add `--force`:
+Spotify for Fedora: `flatpak install flathub com.spotify.Client`.
+
+### Update
 
 ```sh
 cargo install --git https://github.com/mhammdalbadiah/Ember --locked --force && ember --version
 ```
 
-The welcome screen shows the version in the top-right corner too. Rust 1.88 or newer is required.
+The welcome screen shows the version in its top-right corner too.
 
-macOS: install the Xcode command line tools (`xcode-select --install`), then
-the same two `curl`/`cargo` commands.
+## First run: your own client ID
+
+Spotify needs every app to have a client ID. Ember's first screen walks you
+through making your own (free, about two minutes, once):
+
+1. Press `o` to open the Spotify developer dashboard and create an app.
+2. Press `c` to copy the redirect URI (`http://127.0.0.1:5588/login`) and
+   paste it into the app's settings. Tick **Web API**.
+3. Copy the app's **Client ID**, press `i` in Ember and paste it.
+4. Press `enter` to sign in. Your browser opens on Spotify's page; approve
+   Ember and switch back. You stay signed in between launches.
+
+There's no client secret and Ember never sees your password. Step-by-step
+details: [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
 
 ## Use
-
-The first time, press `enter` to sign in. Your browser opens on Spotify's
-page; approve Ember and switch back. You stay signed in between launches.
 
 | Key | Does |
 |---|---|
@@ -97,6 +134,8 @@ page; approve Ember and switch back. You stay signed in between launches.
 | `←` `→` | seek 5 s (`shift`: 15 s); click the bar to jump |
 | `0`–`9` | jump to 0–90 % of the song |
 | `+` `-` | volume (or scroll the mouse wheel); `m` mutes |
+| `f` | like / unlike the song (♥ next to "now playing") |
+| `z` | sleep timer: 15, 30, 45, 60, 90 minutes, end of song, off |
 | `s` / `r` | shuffle / repeat (off, all, one) |
 | `/` | search; `enter` plays, `tab` adds a song to the queue |
 | `l` / `L` | your playlists / play Liked Songs |
@@ -104,6 +143,7 @@ page; approve Ember and switch back. You stay signed in between launches.
 | `d` | choose the device |
 | `tab` | switch between lyrics and up next |
 | `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
+| mouse | click the buttons, ♥ or volume bar; drag the progress bar |
 | `?` | all keys |
 | `q` | quit (the music keeps playing in Spotify) |
 
@@ -111,6 +151,48 @@ Options: `ember --transparent` keeps your terminal's background,
 `--no-covers` hides album art, `--no-mouse` keeps normal text selection,
 `--theme vinyl` picks a theme for one run, and `--bidi off` leaves
 right-to-left text to the terminal (Konsole is detected automatically).
+
+## Themes
+
+![The four themes: Flow, Vinyl, Wave and Glass](docs/themes.png)
+
+*Flow, Vinyl, Wave and Glass, here drawn with half blocks. In Ghostty and
+kitty the covers and the record are real pixels.*
+
+Press `t`, move with `↑` `↓` (or `1`–`4`) to preview, `enter` to keep the
+theme or `esc` to go back. Ember remembers your choice. The colours always
+come from the album art, whichever theme you pick.
+
+<img src="docs/vinyl.png" width="240" align="right" alt="The record in Vinyl, at full resolution">
+
+**Vinyl** in Ghostty and kitty is drawn at your screen's own resolution
+(sharp on Retina), and the label turns at 24 frames a second, one slow turn
+every 8 seconds. It follows the song, so it stops when you pause. The record
+is sent to the terminal during its first turn (about 25 MB, compressed);
+after that each frame is only a few kilobytes.
+
+**Wave**'s bars move like [cava](https://github.com/karlstav/cava): they
+jump up fast, fall back with gravity, and sink slowly to rest when you
+pause. On Linux Ember listens to what your computer is playing (the
+default output's monitor, through `parec` or `pw-record`, both part of
+Fedora's PipeWire) and the bars show the real spectrum. Nothing is
+recorded or sent anywhere. When Ember can't hear the song (macOS, or
+Spotify playing on another device) the bars follow a lively pattern on a
+steady beat instead. `--bars pattern` always uses the pattern.
+
+## Terminals
+
+| Terminal | Covers | Notes |
+|---|---|---|
+| Ghostty, kitty | real pixels (kitty graphics) | best: smooth record, cover fades; right-to-left text handled by Ember |
+| WezTerm, iTerm2 | real pixels (iTerm2 images) | the record stays still |
+| foot, Konsole | real pixels (sixel) | Konsole lays out right-to-left text itself |
+| anything else | half blocks | works everywhere with true colour |
+
+Ember recognises Ghostty, kitty, WezTerm, iTerm2 and foot from the
+environment; other terminals are asked what they support. Inside tmux, or
+if pictures look wrong, pick one yourself with `--images kitty`, `sixel`,
+`iterm2`, `blocks` or `off`.
 
 ### Commands
 
@@ -125,6 +207,7 @@ ember volume 40         # or +10 / -10; no number prints it
 ember seek 1:30         # or +15 / -15 seconds
 ember shuffle [on|off]
 ember repeat [off|all|one]
+ember like | unlike     # the song playing now
 ember devices
 ember login | logout
 ```
@@ -152,7 +235,7 @@ For more detail, start Ember with `RUST_LOG=ember=debug` in front (fish:
 | Couldn't find the Spotify app | Open Spotify (and sign in to it), then press play again. |
 | Spotify asked Ember to slow down | The shared client ID is busy. Add your own client ID (`i`). |
 | Can't reach Spotify | Check your connection. Ember reconnects automatically. |
-| Covers look blocky | Your terminal doesn't support images; try kitty, WezTerm or foot. |
+| Covers look blocky | Your terminal doesn't support images; try Ghostty, kitty, WezTerm or foot. |
 
 ## Project layout
 
@@ -196,8 +279,13 @@ background results and timers. Input changes in-memory state and returns
 background and redraws. The engine runs on its own runtime thread and every
 Web API request is its own task, so a slow request never delays a key press.
 Covers are decoded, colour-analysed and encoded for the terminal on blocking
-worker threads. While something is playing the screen updates ten times a
-second; when paused Ember sleeps until something happens.
+worker threads. Input that's already waiting (a held key, a mouse drag) is
+taken in one go before drawing, and each frame is sent as a synchronized
+update. While a song plays, the loop wakes exactly when the clock, progress
+bar or lyrics change; fades run at 30 to 60 frames a second; when paused
+Ember sleeps until something happens. Volume and seek requests are
+throttled (the first goes out at once, the last always does), so dragging
+never runs into Spotify's rate limit.
 
 ## Built-in player (optional)
 

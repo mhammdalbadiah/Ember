@@ -16,11 +16,13 @@ mod lyrics;
 mod media;
 mod palette;
 mod playback;
+mod spectrum;
 mod theme;
 mod view;
 
 pub use bidi::BidiMode;
 pub use look::Look;
+pub use spectrum::BarsSource;
 
 use std::{
     io::{self, Write},
@@ -32,8 +34,8 @@ use crossterm::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         EventStream,
     },
-    execute,
-    terminal::SetTitle,
+    execute, queue,
+    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, SetTitle},
 };
 use ratatui::DefaultTerminal;
 use ratatui_image::picker::Picker;
@@ -79,6 +81,8 @@ pub struct Options {
     pub bidi: BidiMode,
     /// A theme for this run only, instead of the saved one.
     pub look: Option<Look>,
+    /// What Wave's bars follow.
+    pub bars: BarsSource,
 }
 
 impl Default for Options {
@@ -89,6 +93,7 @@ impl Default for Options {
             mouse: true,
             bidi: BidiMode::Auto,
             look: None,
+            bars: BarsSource::Auto,
         }
     }
 }
@@ -145,16 +150,32 @@ async fn event_loop(
     app.graphics = media.graphics_protocol().is_some();
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
     app.logo_animated = !app.cover_blocks_overlays;
+    app.bars_source = options.bars;
+    // Listens to the computer's sound while Wave shows (Linux).
+    let mut listener: Option<spectrum::Listener> = None;
+    let mut listen_failed = false;
     let logo_background = options
         .paint_background
         .then(|| theme::Theme::new(theme::DEFAULT_ACCENT, true).base());
     let mut input = EventStream::new();
+    let mut redraw = true;
 
     loop {
-        // Every pass follows an event or timer that may have changed the
-        // screen; ratatui only sends the cells that differ.
-        let now = Instant::now();
-        terminal.draw(|frame| view::draw(frame, &mut app, now))?;
+        if redraw {
+            // One synchronized update per frame: the terminal shows the
+            // whole frame at once (text, covers and freed images together),
+            // so nothing tears or flickers. Terminals without it ignore it.
+            let now = Instant::now();
+            let mut out = io::stdout();
+            let _ = queue!(out, BeginSynchronizedUpdate);
+            terminal.draw(|frame| view::draw(frame, &mut app, now))?;
+            // Free the terminal's copies of images Ember no longer shows.
+            let freed = kitty::take_freed();
+            if !freed.is_empty() {
+                let _ = out.write_all(freed.as_bytes());
+            }
+            let _ = execute!(out, EndSynchronizedUpdate);
+        }
         if let Some(job) = app.wanted_encoding() {
             media.encode_cover(job.url, job.cover, job.size, job.from);
         }
@@ -165,10 +186,11 @@ async fn event_loop(
             media.encode_logo(size, logo_background, app.logo_animated);
         }
 
-        let wake = app.next_wake(now);
+        let wake = app.next_wake(Instant::now());
+        redraw = true;
         tokio::select! {
             event = input.next() => match event {
-                Some(Ok(event)) => app.on_terminal(event, Instant::now()),
+                Some(Ok(event)) => redraw = on_input(&mut app, event),
                 Some(Err(e)) => log::warn!("terminal input error: {e}"),
                 // stdin closed: nothing more can happen.
                 None => break,
@@ -179,6 +201,36 @@ async fn event_loop(
             },
             Some(loaded) = loaded_rx.recv() => app.on_loaded(loaded, Instant::now()),
             _ = sleep_opt(wake) => app.on_tick(Instant::now()),
+        }
+        // Take everything else that's already waiting (a held key, a burst
+        // of mouse events, several engine updates) before drawing once, so
+        // the screen never falls behind the keyboard.
+        for _ in 0..MAX_BATCH {
+            let mut more = false;
+            // Polled with this task's own waker (not a no-op one): crossterm
+            // keeps the first waker it is given for its wake-up thread.
+            let ready = tokio::select! {
+                biased;
+                event = input.next() => Some(event),
+                () = std::future::ready(()) => None,
+            };
+            if let Some(Some(Ok(event))) = ready {
+                redraw |= on_input(&mut app, event);
+                more = true;
+            }
+            if let Ok(event) = engine_events.try_recv() {
+                app.on_engine(event, Instant::now());
+                redraw = true;
+                more = true;
+            }
+            if let Ok(loaded) = loaded_rx.try_recv() {
+                app.on_loaded(loaded, Instant::now());
+                redraw = true;
+                more = true;
+            }
+            if !more {
+                break;
+            }
         }
 
         for effect in app.take_effects() {
@@ -203,11 +255,14 @@ async fn event_loop(
                 }
             }
         }
-        // Free the terminal's copies of images Ember no longer shows.
-        let freed = kitty::take_freed();
-        if !freed.is_empty() {
-            let mut out = io::stdout();
-            let _ = out.write_all(freed.as_bytes()).and_then(|()| out.flush());
+        if app.wants_to_listen() {
+            if listener.is_none() && !listen_failed {
+                listener = spectrum::Listener::start();
+                listen_failed = listener.is_none();
+                app.heard = listener.as_ref().map(spectrum::Listener::heard);
+            }
+        } else if listener.take().is_some() {
+            app.heard = None;
         }
         if app.quitting() {
             break;
@@ -223,6 +278,23 @@ async fn event_loop(
         }
     }
     Ok(())
+}
+
+/// Events taken at once before a redraw.
+const MAX_BATCH: usize = 256;
+
+/// Pass terminal input on. Returns whether it can change the screen: mouse
+/// movement without a button, key releases and focus changes don't.
+fn on_input(app: &mut App, event: crossterm::event::Event) -> bool {
+    use crossterm::event::{Event as E, KeyEventKind, MouseEventKind};
+    let visible = match &event {
+        E::Mouse(m) => !matches!(m.kind, MouseEventKind::Moved),
+        E::Key(k) => k.kind != KeyEventKind::Release,
+        E::FocusGained | E::FocusLost => false,
+        _ => true,
+    };
+    app.on_terminal(event, Instant::now());
+    visible
 }
 
 /// The image renderer for `mode`. `None` turns covers off.

@@ -62,6 +62,17 @@ pub struct Cli {
         default_value = "auto"
     )]
     pub bidi: tui::BidiMode,
+    /// What Wave's bars follow: auto (the computer's sound on Linux, via
+    /// parec or pw-record, else a pattern) or pattern. Also read from
+    /// EMBER_BARS.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "EMBER_BARS",
+        default_value = "auto"
+    )]
+    pub bars: tui::BarsSource,
     /// Player theme for this run: flow, vinyl, wave or glass. Press t in
     /// the player to pick one and keep it. Also read from EMBER_THEME.
     #[arg(long, global = true, value_enum, env = "EMBER_THEME")]
@@ -105,6 +116,10 @@ pub enum Cmd {
     Shuffle { state: Option<OnOff> },
     /// Set repeat: off, all or one (cycles without an argument).
     Repeat { mode: Option<RepeatArg> },
+    /// Add the current song to Liked Songs.
+    Like,
+    /// Remove the current song from Liked Songs.
+    Unlike,
     /// List Spotify devices.
     Devices,
     /// Sign in to Spotify in the browser.
@@ -140,6 +155,7 @@ pub fn main(config: AppConfig) -> ExitCode {
             mouse: !cli.no_mouse,
             bidi: cli.bidi,
             look: cli.theme,
+            bars: cli.bars,
         };
         return match tui::run(config, options) {
             Ok(()) => ExitCode::SUCCESS,
@@ -258,6 +274,8 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
             println!("Repeat {label}.");
             Ok(())
         }
+        Cmd::Like => like(&api, true).await,
+        Cmd::Unlike => like(&api, false).await,
         Cmd::Devices => {
             let devices = api.devices().await?;
             if devices.is_empty() {
@@ -271,6 +289,24 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
         }
         Cmd::Login | Cmd::Logout => unreachable!("handled above"),
     }
+}
+
+async fn like(api: &Api, liked: bool) -> Result {
+    let state = current(api).await?;
+    let Some(item) = state.item.as_ref() else {
+        return Err(ApiError::NoActiveDevice.into());
+    };
+    if !item.uri.starts_with("spotify:track:") {
+        return Err(Failure::Message("Only songs can be liked.".into()));
+    }
+    if liked {
+        api.save_to_library(&[&item.uri]).await?;
+        println!("♥ {} — added to Liked Songs.", item.track_info().title);
+    } else {
+        api.remove_from_library(&[&item.uri]).await?;
+        println!("{} — removed from Liked Songs.", item.track_info().title);
+    }
+    Ok(())
 }
 
 async fn current(api: &Api) -> Result<PlayerState> {

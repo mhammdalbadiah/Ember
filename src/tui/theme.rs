@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 
 use super::color::Rgb;
 
@@ -82,11 +82,6 @@ impl Theme {
 
     pub fn surface_style(&self) -> Style {
         Style::new().bg(self.surface.into()).fg(self.text.into())
-    }
-
-    /// `text` faded by `t` (0 = full, 1 = invisible).
-    pub fn faded(&self, t: f32) -> Color {
-        self.text.mix(self.base(), t).into()
     }
 }
 
