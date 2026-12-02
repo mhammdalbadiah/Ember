@@ -37,8 +37,10 @@ const CONFIRM_DELAY: Duration = Duration::from_millis(300);
 /// Ignore polled play state and volume this long after the user changes them,
 /// so a poll that raced the command doesn't flip the UI back.
 const OPTIMISTIC_HOLD: Duration = Duration::from_millis(1500);
-/// Send at most one volume request per this interval while dragging.
-const VOLUME_DEBOUNCE: Duration = Duration::from_millis(150);
+/// While the volume or position keeps changing (held keys, a dragged bar,
+/// the mouse wheel), send at most one request per this interval. The first
+/// change goes out at once; the last one always goes out.
+const THROTTLE: Duration = Duration::from_millis(150);
 /// Poll this long after a track should have ended, to pick up the next one.
 const TRACK_END_SLACK: Duration = Duration::from_millis(250);
 /// After a skip, poll this often until Spotify reports the new track…
@@ -115,7 +117,8 @@ enum Internal {
     /// A search, playlist or queue lookup; the event goes straight to the UI.
     Query {
         session: u64,
-        result: Result<Event, ApiError>,
+        /// `None`: nothing to tell the UI.
+        result: Result<Option<Event>, ApiError>,
     },
 }
 
@@ -188,9 +191,65 @@ pub struct Engine {
     hold_volume_until: Option<Instant>,
     hold_modes_until: Option<Instant>,
     hold_position_until: Option<Instant>,
-    pending_volume: Option<u8>,
-    volume_send_at: Option<Instant>,
+    volume: Throttle<u8>,
+    seek: Throttle<u32>,
     skip: Option<SkipWait>,
+}
+
+/// Leading- and trailing-edge throttle for requests that repeat quickly.
+#[derive(Debug)]
+struct Throttle<T> {
+    pending: Option<T>,
+    /// When the pending value may go out.
+    send_at: Option<Instant>,
+    /// No new request before this.
+    quiet_until: Option<Instant>,
+}
+
+impl<T> Default for Throttle<T> {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            send_at: None,
+            quiet_until: None,
+        }
+    }
+}
+
+impl<T> Throttle<T> {
+    /// Offer a new value. Returns it when it should be sent right away.
+    fn offer(&mut self, value: T, now: Instant) -> Option<T> {
+        if self.quiet_until.is_some_and(|t| now < t) {
+            self.pending = Some(value);
+            self.send_at = self.quiet_until;
+            None
+        } else {
+            self.pending = None;
+            self.send_at = None;
+            self.quiet_until = Some(now + THROTTLE);
+            Some(value)
+        }
+    }
+
+    /// The pending value, when its time has come.
+    fn due(&mut self, now: Instant) -> Option<T> {
+        self.send_at = None;
+        let value = self.pending.take()?;
+        self.quiet_until = Some(now + THROTTLE);
+        Some(value)
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn clear(&mut self) {
+        *self = Self {
+            pending: None,
+            send_at: None,
+            quiet_until: None,
+        };
+    }
 }
 
 impl Engine {
@@ -232,8 +291,8 @@ impl Engine {
             hold_volume_until: None,
             hold_modes_until: None,
             hold_position_until: None,
-            pending_volume: None,
-            volume_send_at: None,
+            volume: Throttle::default(),
+            seek: Throttle::default(),
             skip: None,
         }
     }
@@ -264,7 +323,8 @@ impl Engine {
                 }
                 _ = sleep_opt(self.next_poll) => self.start_poll(),
                 _ = sleep_opt(self.next_devices) => self.start_device_refresh(),
-                _ = sleep_opt(self.volume_send_at) => self.flush_volume(),
+                _ = sleep_opt(self.volume.send_at) => self.flush_volume(),
+                _ = sleep_opt(self.seek.send_at) => self.flush_seek(),
             }
         }
 
@@ -308,13 +368,18 @@ impl Engine {
                     self.perform(Action::Play(PlayTarget::Resume));
                 }
             }
+            Command::Pause => {
+                self.optimistic_playing = Some((false, Instant::now() + OPTIMISTIC_HOLD));
+                self.perform(Action::Pause);
+            }
             Command::Next => self.skip(Action::Next),
             Command::Previous => self.skip(Action::Previous),
             Command::SetVolume(v) => {
-                self.pending_volume = Some(volume::to_percent(v));
-                self.hold_volume_until = Some(Instant::now() + OPTIMISTIC_HOLD);
-                self.volume_send_at
-                    .get_or_insert(Instant::now() + VOLUME_DEBOUNCE);
+                let now = Instant::now();
+                self.hold_volume_until = Some(now + OPTIMISTIC_HOLD);
+                if let Some(percent) = self.volume.offer(volume::to_percent(v), now) {
+                    self.perform(Action::Volume(percent));
+                }
             }
             Command::PlayLikedSongs => {
                 if let Some(user) = &self.user {
@@ -325,9 +390,38 @@ impl Engine {
             Command::PlayLink(link) => self.start_playing(play_target(&link.uri())),
             Command::PlayUri(uri) => self.start_playing(play_target(&uri)),
             Command::Seek(ms) => {
-                self.hold_position_until = Some(Instant::now() + OPTIMISTIC_HOLD);
-                self.perform(Action::Seek(ms));
+                let now = Instant::now();
+                self.hold_position_until = Some(now + OPTIMISTIC_HOLD);
+                if let Some(ms) = self.seek.offer(ms, now) {
+                    self.perform(Action::Seek(ms));
+                }
             }
+            Command::SetLiked { uri, liked } => {
+                let events = self.events.clone();
+                self.query(move |api| async move {
+                    let result = if liked {
+                        api.save_to_library(&[&uri]).await
+                    } else {
+                        api.remove_from_library(&[&uri]).await
+                    };
+                    if result.is_err() {
+                        // The heart already changed: put it back.
+                        let _ = events.send(Event::Liked {
+                            uri: uri.clone(),
+                            liked: !liked,
+                        });
+                    }
+                    result.map(|()| Event::Liked { uri, liked })
+                });
+            }
+            // A background check: if it fails, the heart just stays hidden.
+            Command::CheckLiked(uri) => self.query_quiet(move |api| async move {
+                let liked = api.library_contains(&[&uri]).await?;
+                Ok(Event::Liked {
+                    liked: liked.first().copied().unwrap_or(false),
+                    uri,
+                })
+            }),
             Command::SetShuffle(on) => {
                 let repeat = self.snapshot.modes.map_or(Repeat::Off, |m| m.1);
                 self.set_modes(on, repeat);
@@ -415,7 +509,30 @@ impl Engine {
         let session = self.session;
         let tx = self.internal_tx.clone();
         tokio::spawn(async move {
-            let result = lookup(api).await;
+            let result = lookup(api).await.map(Some);
+            let _ = tx.send(Internal::Query { session, result });
+        });
+    }
+
+    /// Like [`Self::query`], but failures (other than an expired sign-in)
+    /// are only logged, not shown.
+    fn query_quiet<F, Fut>(&mut self, lookup: F)
+    where
+        F: FnOnce(Api) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Event, ApiError>> + Send,
+    {
+        let Some(api) = self.api.clone() else { return };
+        let session = self.session;
+        let tx = self.internal_tx.clone();
+        tokio::spawn(async move {
+            let result = match lookup(api).await {
+                Ok(event) => Ok(Some(event)),
+                Err(ApiError::SignInRequired) => Err(ApiError::SignInRequired),
+                Err(e) => {
+                    log::debug!("background lookup failed: {e}");
+                    Ok(None)
+                }
+            };
             let _ = tx.send(Internal::Query { session, result });
         });
     }
@@ -428,11 +545,19 @@ impl Engine {
     }
 
     fn flush_volume(&mut self) {
-        self.volume_send_at = None;
-        if let Some(percent) = self.pending_volume.take() {
+        let now = Instant::now();
+        if let Some(percent) = self.volume.due(now) {
             self.perform(Action::Volume(percent));
             // Anything that arrives while this is in flight waits a beat.
-            self.hold_volume_until = Some(Instant::now() + OPTIMISTIC_HOLD);
+            self.hold_volume_until = Some(now + OPTIMISTIC_HOLD);
+        }
+    }
+
+    fn flush_seek(&mut self) {
+        let now = Instant::now();
+        if let Some(ms) = self.seek.due(now) {
+            self.perform(Action::Seek(ms));
+            self.hold_position_until = Some(now + OPTIMISTIC_HOLD);
         }
     }
 
@@ -563,8 +688,8 @@ impl Engine {
     fn reset_playback(&mut self) {
         self.snapshot = Snapshot::default();
         self.optimistic_playing = None;
-        self.pending_volume = None;
-        self.volume_send_at = None;
+        self.volume.clear();
+        self.seek.clear();
         self.devices.clear();
         self.emit(Event::Playback(PlaybackUpdate::Stopped));
         self.emit(Event::Devices(Vec::new()));
@@ -646,7 +771,8 @@ impl Engine {
                 Err(e) => self.on_action_failed(e).await,
             },
             Internal::Query { session, result } if session == self.session => match result {
-                Ok(event) => self.emit(event),
+                Ok(Some(event)) => self.emit(event),
+                Ok(None) => {}
                 Err(ApiError::SignInRequired) => {
                     token::delete(&self.config.paths.token_file()).await;
                     self.disconnect(Some(ApiError::SignInRequired.user_message()));
@@ -883,6 +1009,7 @@ impl Engine {
         if let Some(progress) = state.progress_ms
             && state.item.is_some()
             && !self.hold_position_until.is_some_and(|t| now < t)
+            && !self.seek.is_pending()
         {
             let progress = u32::try_from(progress).unwrap_or(u32::MAX);
             self.snapshot.progress_ms = progress;
@@ -901,7 +1028,7 @@ impl Engine {
         let device = state.device.as_ref();
         if let Some(percent) = device.and_then(|d| d.volume_percent) {
             let holding =
-                self.hold_volume_until.is_some_and(|t| now < t) || self.pending_volume.is_some();
+                self.hold_volume_until.is_some_and(|t| now < t) || self.volume.is_pending();
             if !holding && self.snapshot.volume != Some(percent) {
                 self.snapshot.volume = Some(percent);
                 self.emit(Event::Playback(PlaybackUpdate::Volume(
@@ -1118,6 +1245,21 @@ mod tests {
                 .contains("User Management")
         );
         assert_eq!(connect_failure(&ApiError::Network("x".into()), false), None);
+    }
+
+    #[test]
+    fn throttle_sends_the_first_and_last_of_a_burst() {
+        let t0 = Instant::now();
+        let mut t = Throttle::default();
+        assert_eq!(t.offer(1, t0), Some(1), "the first goes out at once");
+        assert_eq!(t.offer(2, t0 + Duration::from_millis(20)), None);
+        assert_eq!(t.offer(3, t0 + Duration::from_millis(40)), None);
+        assert!(t.is_pending());
+        assert_eq!(t.send_at, Some(t0 + THROTTLE));
+        assert_eq!(t.due(t0 + THROTTLE), Some(3), "only the latest is sent");
+        assert_eq!(t.due(t0 + THROTTLE), None);
+        // After a quiet spell, the next change is immediate again.
+        assert_eq!(t.offer(4, t0 + THROTTLE * 3), Some(4));
     }
 
     #[test]

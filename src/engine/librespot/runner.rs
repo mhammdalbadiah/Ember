@@ -191,6 +191,7 @@ impl Engine {
                     self.play_liked_songs();
                 }
             }
+            Command::Pause => self.with_spirc(|s| s.pause()),
             Command::Next => self.with_spirc(|s| s.next()),
             Command::Previous => self.with_spirc(|s| s.prev()),
             Command::SetVolume(volume) => self.with_spirc(|s| s.set_volume(volume)),
@@ -205,7 +206,11 @@ impl Engine {
             | Command::AddToQueue(_)
             | Command::Search(_)
             | Command::LoadPlaylists
-            | Command::LoadQueue => self.notice("That isn't available with the built-in player."),
+            | Command::LoadQueue
+            | Command::SetLiked { .. }
+            | Command::CheckLiked(_) => {
+                self.notice("That isn't available with the built-in player.")
+            }
             Command::Shutdown => unreachable!("handled in run"),
         }
     }

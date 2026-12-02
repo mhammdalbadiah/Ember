@@ -28,9 +28,16 @@ A fast, beautiful Spotify player for your terminal, written in Rust.
   line and fading out around the current line. Plain lyrics scroll with the
   song.
 - **Search, playlists, queue and devices** in pop-ups, all from the keyboard.
-- **Smooth.** The progress bar moves at half-cell precision between Spotify's
-  updates; every key press shows its effect immediately. Nothing slow runs on
-  the UI task, and Ember idles at zero CPU while paused.
+- **Smooth.** Every frame reaches the terminal as one synchronized update,
+  so covers and text never tear. Held keys and mouse drags are batched into
+  one frame, lyrics glide up line by line, and toasts fade in and out. The
+  clock, progress bar and lyrics change exactly on time, and nothing is
+  drawn in between, so Ember stays near zero CPU while a song plays.
+- **Like songs, sleep timer, mouse.** `f` adds the song to Liked Songs (♥),
+  `z` pauses after 15 to 90 minutes or at the end of the song, and the
+  buttons, heart and volume bar are clickable. Drag the progress bar to scrub.
+- **Fits any pane.** In a small window (a tmux split, a corner of the
+  screen) Ember shows a compact player: the song, the heart and the bar.
 - **Scriptable.** `ember next`, `ember play daft punk`, `ember status --json`
   and friends work without opening the player.
 
@@ -127,6 +134,8 @@ details: [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
 | `←` `→` | seek 5 s (`shift`: 15 s); click the bar to jump |
 | `0`–`9` | jump to 0–90 % of the song |
 | `+` `-` | volume (or scroll the mouse wheel); `m` mutes |
+| `f` | like / unlike the song (♥ next to "now playing") |
+| `z` | sleep timer: 15, 30, 45, 60, 90 minutes, end of song, off |
 | `s` / `r` | shuffle / repeat (off, all, one) |
 | `/` | search; `enter` plays, `tab` adds a song to the queue |
 | `l` / `L` | your playlists / play Liked Songs |
@@ -134,6 +143,7 @@ details: [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
 | `d` | choose the device |
 | `tab` | switch between lyrics and up next |
 | `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
+| mouse | click the buttons, ♥ or volume bar; drag the progress bar |
 | `?` | all keys |
 | `q` | quit (the music keeps playing in Spotify) |
 
@@ -193,6 +203,7 @@ ember volume 40         # or +10 / -10; no number prints it
 ember seek 1:30         # or +15 / -15 seconds
 ember shuffle [on|off]
 ember repeat [off|all|one]
+ember like | unlike     # the song playing now
 ember devices
 ember login | logout
 ```
@@ -264,8 +275,13 @@ background results and timers. Input changes in-memory state and returns
 background and redraws. The engine runs on its own runtime thread and every
 Web API request is its own task, so a slow request never delays a key press.
 Covers are decoded, colour-analysed and encoded for the terminal on blocking
-worker threads. While something is playing the screen updates ten times a
-second; when paused Ember sleeps until something happens.
+worker threads. Input that's already waiting (a held key, a mouse drag) is
+taken in one go before drawing, and each frame is sent as a synchronized
+update. While a song plays, the loop wakes exactly when the clock, progress
+bar or lyrics change; fades run at 30 to 60 frames a second; when paused
+Ember sleeps until something happens. Volume and seek requests are
+throttled (the first goes out at once, the last always does), so dragging
+never runs into Spotify's rate limit.
 
 ## Built-in player (optional)
 

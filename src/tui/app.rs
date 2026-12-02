@@ -49,7 +49,20 @@ const HISTORY_SIZE: usize = 30;
 const LOOK_FADE: Duration = Duration::from_millis(480);
 /// …and a new song's words over this long.
 const SONG_FADE: Duration = Duration::from_millis(420);
+/// How long the current lyric line takes to glide into place.
+pub const LYRIC_GLIDE: Duration = Duration::from_millis(320);
+/// Toasts fade in over this long and out over `NOTICE_FADE_OUT`.
+pub const NOTICE_FADE_IN: Duration = Duration::from_millis(160);
+pub const NOTICE_FADE_OUT: Duration = Duration::from_millis(320);
+/// The sleep timer's steps, in minutes; after the last comes "end of song".
+const SLEEP_STEPS: [u64; 5] = [15, 30, 45, 60, 90];
+/// The most often a playing screen with nothing animating redraws. Between
+/// these, it wakes exactly when the clock, the progress bar or the lyrics
+/// change.
+const IDLE_FRAME: Duration = Duration::from_millis(250);
 /// How long the cover cross-fade takes.
+/// Lyrics are shown this far ahead, so a line appears as it's sung.
+pub const LYRIC_LEAD_MS: u32 = 250;
 pub const COVER_FADE: Duration = Duration::from_millis(540);
 
 /// Work for the event loop.
@@ -119,7 +132,76 @@ pub enum NoticeKind {
 pub struct Notice {
     pub text: String,
     pub kind: NoticeKind,
+    pub since: Instant,
     pub until: Instant,
+}
+
+impl Notice {
+    /// How visible the toast is, 0 to 1, as it fades in and out.
+    pub fn opacity(&self, now: Instant) -> f32 {
+        let shown =
+            now.saturating_duration_since(self.since).as_secs_f32() / NOTICE_FADE_IN.as_secs_f32();
+        let left =
+            self.until.saturating_duration_since(now).as_secs_f32() / NOTICE_FADE_OUT.as_secs_f32();
+        shown.min(left).clamp(0.0, 1.0)
+    }
+
+    fn fading(&self, now: Instant) -> bool {
+        self.opacity(now) < 1.0
+    }
+}
+
+/// When the sleep timer pauses playback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SleepTimer {
+    At {
+        until: Instant,
+        minutes: u64,
+    },
+    /// When this song ends.
+    EndOf(String),
+}
+
+/// The lyric line being sung, and the one before it while it glides away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LyricCursor {
+    pub current: Option<usize>,
+    pub previous: Option<usize>,
+    pub since: Option<Instant>,
+}
+
+impl LyricCursor {
+    /// How far the glide to the current line is, 0 to 1 (1 when settled).
+    pub fn progress(&self, now: Instant) -> f32 {
+        self.since.map_or(1.0, |since| {
+            (now.saturating_duration_since(since).as_secs_f32() / LYRIC_GLIDE.as_secs_f32())
+                .min(1.0)
+        })
+    }
+
+    /// Follow the line being sung.
+    pub fn follow(&mut self, line: Option<usize>, now: Instant) {
+        if line != self.current {
+            // Big jumps (seeking) snap instead of sweeping across the song.
+            let near = matches!((self.current, line), (Some(a), Some(b)) if a.abs_diff(b) <= 2);
+            self.previous = if near { self.current } else { None };
+            self.current = line;
+            self.since = near.then_some(now);
+        }
+    }
+}
+
+/// Clickable things on the player, recorded while drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Like,
+    Shuffle,
+    Previous,
+    PlayPause,
+    Next,
+    Repeat,
+    /// The volume bar: the x where it starts.
+    Volume,
 }
 
 /// The cover on screen and its terminal encoding.
@@ -229,6 +311,8 @@ pub struct LogoState {
 #[derive(Debug, Clone, Default)]
 pub struct Hits {
     pub progress: Option<Rect>,
+    /// Buttons and their areas.
+    pub controls: Vec<(Rect, Control)>,
     /// The cell size the cover should be encoded at.
     pub cover: Option<Size>,
     /// The cell size the logo should be encoded at.
@@ -267,6 +351,13 @@ pub struct App {
     pub backdrop_from: Option<Arc<Cover>>,
     pub hits: Hits,
     pub started: Instant,
+    /// Whether the current song is in Liked Songs, once known.
+    pub liked: Option<bool>,
+    pub sleep: Option<SleepTimer>,
+    pub lyric_cursor: LyricCursor,
+    /// Where the left button went down on the progress bar, while dragging.
+    pub scrubbing: Option<u32>,
+    liked_cache: HashMap<String, bool>,
     paint_background: bool,
     accent: AccentFade,
     muted_volume: Option<u8>,
@@ -311,6 +402,11 @@ impl App {
             backdrop_from: None,
             hits: Hits::default(),
             started: Instant::now(),
+            liked: None,
+            sleep: None,
+            lyric_cursor: LyricCursor::default(),
+            scrubbing: None,
+            liked_cache: HashMap::new(),
             paint_background,
             accent: AccentFade::new(DEFAULT_ACCENT),
             muted_volume: None,
@@ -364,26 +460,83 @@ impl App {
 
     /// When the loop should wake up next even without input.
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
-        let frame = self
-            .is_animating(now)
-            .then(|| now + frame_interval(self, now));
+        let frame = if self.is_animating(now) {
+            Some(now + frame_interval(self, now))
+        } else {
+            self.next_playback_change(now)
+        };
         let search = match &self.overlay {
             Some(Overlay::Search(s)) => s.due,
             _ => None,
         };
-        [frame, search, self.notice.as_ref().map(|n| n.until)]
-            .into_iter()
-            .flatten()
-            .min()
+        let notice = self.notice.as_ref().map(|n| {
+            // Wake for the fade-out, then for the end.
+            let fade = n.until.checked_sub(NOTICE_FADE_OUT).unwrap_or(n.until);
+            if now < fade { fade } else { n.until }
+        });
+        let sleep = match &self.sleep {
+            Some(SleepTimer::At { until, .. }) => {
+                // Once a minute for the countdown in the header.
+                let left = until.saturating_duration_since(now);
+                let tick = Duration::from_millis((left.as_millis() % 60_000) as u64 + 1);
+                Some((*until).min(now + tick))
+            }
+            _ => None,
+        };
+        [frame, search, notice, sleep].into_iter().flatten().min()
+    }
+
+    /// While a song plays and nothing else moves: the moment something on
+    /// screen changes next (the clock's second, the next half-cell of the
+    /// progress bar, the next lyric line), so every tick lands on time and
+    /// nothing is drawn in between.
+    fn next_playback_change(&self, now: Instant) -> Option<Instant> {
+        if !self.playback.is_playing() || !self.in_player() {
+            return None;
+        }
+        let track = self.playback.track.as_ref()?;
+        let position = self.playback.position(now);
+        if track.duration_ms > 0 && position >= track.duration_ms {
+            return Some(now + IDLE_FRAME);
+        }
+        let mut wait = 1000 - position % 1000;
+        if let Some(bar) = self.hits.progress
+            && bar.width > 1
+            && track.duration_ms > 0
+        {
+            let steps = u32::from(bar.width - 1) * 2;
+            let step = (track.duration_ms / steps).max(1);
+            // Steps are rounded, so they change half a step in.
+            let into = (position + step / 2) % step;
+            wait = wait.min(step - into);
+        }
+        if let (Lyrics::Synced(lines), Panel::Lyrics) = (&self.lyrics, self.panel) {
+            let lead = position.saturating_add(LYRIC_LEAD_MS);
+            if let Some((at, _)) = lines.iter().find(|(t, _)| *t > lead) {
+                wait = wait.min(at - lead);
+            }
+        }
+        let wait = Duration::from_millis(u64::from(wait) + 1).min(IDLE_FRAME);
+        Some(now + wait)
     }
 
     fn is_animating(&self, now: Instant) -> bool {
         let logo_visible = !self.in_player() || self.playback.track.is_none();
+        // Playing animates only the themes with moving pictures; otherwise
+        // the loop wakes exactly when something changes.
+        let moving = self.in_player()
+            && ((self.look == Look::Wave && self.playback.is_moving())
+                || (self.look == Look::Vinyl
+                    && self.playback.is_playing()
+                    && self.logo_animated
+                    && self.covers_enabled));
         (logo_visible && self.logo_animated)
-            || self.playback.is_playing()
+            || moving
             || self.accent.is_animating(now)
             || self.cover.as_ref().is_some_and(|c| c.fading(now))
             || self.fade_in_level(now).is_some()
+            || self.lyric_cursor.progress(now) < 1.0
+            || self.notice.as_ref().is_some_and(|n| n.fading(now))
             || matches!(self.playback.status, PlayStatus::Loading)
             || matches!(
                 self.connection,
@@ -410,6 +563,11 @@ impl App {
         }
         if self.notice.as_ref().is_some_and(|n| n.until <= now) {
             self.notice = None;
+        }
+        if let Some(SleepTimer::At { until, .. }) = self.sleep
+            && until <= now
+        {
+            self.sleep_now(now);
         }
         if let Some(cover) = &mut self.cover
             && cover.fade.as_ref().is_some_and(|f| f.started.is_some())
@@ -452,6 +610,12 @@ impl App {
                 }
                 self.queue = Some(tracks);
                 self.prefetch_next();
+            }
+            Event::Liked { uri, liked } => {
+                self.liked_cache.insert(uri.clone(), liked);
+                if self.playback.track.as_ref().is_some_and(|t| t.uri == uri) {
+                    self.liked = Some(liked);
+                }
             }
             Event::Notice(text) => self.info(text, now),
             Event::Stopped => self.quitting = true,
@@ -591,12 +755,24 @@ impl App {
                 q
             });
         let Some(track) = self.playback.track.clone() else {
+            self.liked = None;
             self.cover = None;
             self.lyrics = Lyrics::NotFound;
             self.accent.set(DEFAULT_ACCENT, now);
             self.effects.push(Effect::SetTitle("Ember".into()));
             return;
         };
+        if let Some(SleepTimer::EndOf(uri)) = &self.sleep
+            && *uri != track.uri
+        {
+            self.sleep_now(now);
+        }
+        self.lyric_cursor = LyricCursor::default();
+        self.liked = self.liked_cache.get(&track.uri).copied();
+        if self.liked.is_none() && self.is_connected() && track.uri.starts_with("spotify:track:") {
+            self.effects
+                .push(Effect::Engine(Command::CheckLiked(track.uri.clone())));
+        }
         self.effects.push(Effect::SetTitle(format!(
             "{} · {} — Ember",
             track.title,
@@ -923,6 +1099,8 @@ impl App {
                     original: self.look,
                 });
             }
+            KeyCode::Char('f') => self.toggle_like(now),
+            KeyCode::Char('z') => self.cycle_sleep(now),
             KeyCode::Char('X') => self.command(Command::SignOut),
             _ => {}
         }
@@ -1152,16 +1330,27 @@ impl App {
         let at = Position::new(mouse.column, mouse.row);
         let in_player = self.in_player();
         match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
-                if self.overlay.is_none()
-                    && let Some(bar) = self.hits.progress
+            MouseEventKind::Down(MouseButton::Left) if self.overlay.is_none() && in_player => {
+                if let Some(bar) = self.hits.progress
                     && bar.contains(at)
-                    && bar.width > 1
                 {
-                    let fraction = f64::from(at.x - bar.x) / f64::from(bar.width - 1);
-                    self.seek_fraction(fraction, now);
+                    self.scrubbing = Some(0);
+                    self.scrub_to(at.x, now);
+                } else if let Some((rect, control)) = self
+                    .hits
+                    .controls
+                    .iter()
+                    .find(|(r, _)| r.contains(at))
+                    .copied()
+                {
+                    self.click(control, rect, at, now);
                 }
             }
+            // Dragging along the bar moves the song with it, even past its ends.
+            MouseEventKind::Drag(MouseButton::Left) if self.scrubbing.is_some() => {
+                self.scrub_to(at.x, now);
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.scrubbing = None,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = mouse.kind == MouseEventKind::ScrollUp;
                 match &mut self.overlay {
@@ -1242,6 +1431,120 @@ impl App {
         self.command(Command::SetVolume(volume::from_percent(f32::from(percent))));
     }
 
+    fn scrub_to(&mut self, x: u16, now: Instant) {
+        let Some(bar) = self.hits.progress.filter(|b| b.width > 1) else {
+            return;
+        };
+        let x = x.clamp(bar.x, bar.right() - 1);
+        let fraction = f64::from(x - bar.x) / f64::from(bar.width - 1);
+        let Some(duration) = self.playback.track.as_ref().map(|t| t.duration_ms) else {
+            return;
+        };
+        let target = (f64::from(duration) * fraction) as u32;
+        // A drag reports every cell; only moves that change something count.
+        if self.scrubbing == Some(target) {
+            return;
+        }
+        self.scrubbing = Some(target);
+        self.seek_fraction(fraction, now);
+    }
+
+    fn click(&mut self, control: Control, rect: Rect, at: Position, now: Instant) {
+        match control {
+            Control::Like => self.toggle_like(now),
+            Control::Shuffle => {
+                let on = !self.playback.shuffle;
+                self.playback.shuffle = on;
+                self.command(Command::SetShuffle(on));
+            }
+            Control::Previous => self.skip_previous(now),
+            Control::PlayPause => self.play_pause(now),
+            Control::Next => self.skip_next(now),
+            Control::Repeat => {
+                let mode = self.playback.repeat.next();
+                self.playback.repeat = mode;
+                self.command(Command::SetRepeat(mode));
+            }
+            Control::Volume => {
+                // Ten bars: the first click column is 10 %, the last 100 %.
+                let bars = rect.width.max(1);
+                let step = (at.x.saturating_sub(rect.x) + 1).min(bars);
+                let percent = (u32::from(step) * 100 / u32::from(bars)) as u8;
+                self.muted_volume = None;
+                self.set_volume(percent);
+            }
+        }
+    }
+
+    fn toggle_like(&mut self, now: Instant) {
+        let Some(track) = self.playback.track.as_ref() else {
+            return;
+        };
+        if !self.is_connected() {
+            return;
+        }
+        if !track.uri.starts_with("spotify:track:") {
+            self.info("Only songs can be liked.".into(), now);
+            return;
+        }
+        let uri = track.uri.clone();
+        let liked = !self.liked.unwrap_or(false);
+        self.liked = Some(liked);
+        self.liked_cache.insert(uri.clone(), liked);
+        self.command(Command::SetLiked { uri, liked });
+        self.info(
+            if liked {
+                "♥ Added to Liked Songs."
+            } else {
+                "Removed from Liked Songs."
+            }
+            .into(),
+            now,
+        );
+    }
+
+    /// Off, 15, 30, 45, 60, 90 minutes, the end of this song, off.
+    fn cycle_sleep(&mut self, now: Instant) {
+        let next = match &self.sleep {
+            None => Some(SLEEP_STEPS[0]),
+            Some(SleepTimer::At { minutes, .. }) => SLEEP_STEPS
+                .iter()
+                .copied()
+                .find(|m| m > minutes)
+                .or(Some(0)),
+            Some(SleepTimer::EndOf(_)) => None,
+        };
+        self.sleep = match next {
+            Some(0) => self
+                .playback
+                .track
+                .as_ref()
+                .map(|t| SleepTimer::EndOf(t.uri.clone())),
+            Some(minutes) => Some(SleepTimer::At {
+                until: now + Duration::from_secs(minutes * 60),
+                minutes,
+            }),
+            None => None,
+        };
+        let text = match &self.sleep {
+            None => "Sleep timer off.".to_owned(),
+            Some(SleepTimer::At { minutes, .. }) => {
+                format!("☾ Pausing in {minutes} minutes. Press z to change.")
+            }
+            Some(SleepTimer::EndOf(_)) => "☾ Pausing when this song ends.".to_owned(),
+        };
+        self.info(text, now);
+    }
+
+    fn sleep_now(&mut self, now: Instant) {
+        self.sleep = None;
+        if self.is_connected() && self.playback.is_playing() {
+            self.playback.toggle_optimistic(now);
+            self.command(Command::Pause);
+            self.info("☾ Sleep timer: paused. Good night.".into(), now);
+        }
+    }
+
     fn toggle_panel(&mut self) {
         self.panel = match self.panel {
             Panel::Lyrics => {
@@ -1288,9 +1591,15 @@ impl App {
 
     fn notify(&mut self, text: String, kind: NoticeKind, now: Instant) {
         let extra = Duration::from_millis(40 * text.len() as u64).min(Duration::from_secs(4));
+        // A toast replacing one on screen doesn't fade in again.
+        let since = match &self.notice {
+            Some(n) if n.opacity(now) > 0.5 => now - NOTICE_FADE_IN,
+            _ => now,
+        };
         self.notice = Some(Notice {
             text,
             kind,
+            since,
             until: now + NOTICE_TIME + extra,
         });
     }
@@ -1318,10 +1627,14 @@ fn step(selected: usize, len: usize, up: bool) -> usize {
 fn frame_interval(app: &App, now: Instant) -> Duration {
     // Colour and cover fades get a smooth frame rate; the rest is calmer.
     let playing = app.playback.is_playing() && app.in_player();
-    if app.accent.is_animating(now)
+    if app.lyric_cursor.progress(now) < 1.0 || app.notice.as_ref().is_some_and(|n| n.fading(now)) {
+        // Small areas: 60 frames a second costs the terminal little.
+        Duration::from_millis(16)
+    } else if app.accent.is_animating(now)
         || app.cover.as_ref().is_some_and(|c| c.fading(now))
         || app.fade_in_level(now).is_some()
     {
+        // Whole-screen colour changes: 30 a second keeps the output modest.
         Duration::from_millis(33)
     } else if app.look == Look::Wave && app.playback.is_moving() && app.in_player() {
         Duration::from_millis(50)
@@ -1666,6 +1979,179 @@ mod tests {
         press(&mut app, KeyCode::Char('q'));
         assert_eq!(app.take_effects(), vec![Effect::Engine(Command::Shutdown)]);
         assert!(app.quitting());
+    }
+
+    #[test]
+    fn like_toggles_at_once_and_checks_new_songs() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        let effects = app.take_effects();
+        assert!(effects.contains(&Effect::Engine(Command::CheckLiked(
+            "spotify:track:a".into()
+        ))));
+        app.on_engine(
+            Event::Liked {
+                uri: "spotify:track:a".into(),
+                liked: false,
+            },
+            Instant::now(),
+        );
+        assert_eq!(app.liked, Some(false));
+        press(&mut app, KeyCode::Char('f'));
+        assert_eq!(app.liked, Some(true), "shown before Spotify answers");
+        assert!(
+            app.take_effects()
+                .contains(&Effect::Engine(Command::SetLiked {
+                    uri: "spotify:track:a".into(),
+                    liked: true,
+                }))
+        );
+        // Coming back to a song uses what's known, without asking again.
+        playing(&mut app, "spotify:track:b");
+        playing(&mut app, "spotify:track:a");
+        assert_eq!(app.liked, Some(true));
+        assert!(
+            !app.take_effects()
+                .contains(&Effect::Engine(Command::CheckLiked(
+                    "spotify:track:a".into()
+                )))
+        );
+    }
+
+    #[test]
+    fn sleep_timer_cycles_and_pauses() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        app.take_effects();
+        let now = Instant::now();
+        press(&mut app, KeyCode::Char('z'));
+        assert!(matches!(
+            app.sleep,
+            Some(SleepTimer::At { minutes: 15, .. })
+        ));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('z'));
+        }
+        assert!(matches!(
+            app.sleep,
+            Some(SleepTimer::At { minutes: 90, .. })
+        ));
+        press(&mut app, KeyCode::Char('z'));
+        assert_eq!(app.sleep, Some(SleepTimer::EndOf("spotify:track:a".into())));
+        press(&mut app, KeyCode::Char('z'));
+        assert_eq!(app.sleep, None);
+
+        press(&mut app, KeyCode::Char('z'));
+        app.take_effects();
+        app.on_tick(now + Duration::from_secs(16 * 60));
+        assert_eq!(app.take_effects(), vec![Effect::Engine(Command::Pause)]);
+        assert_eq!(app.sleep, None);
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+
+        // End of song: pauses when the next one starts.
+        playing(&mut app, "spotify:track:a");
+        app.sleep = Some(SleepTimer::EndOf("spotify:track:a".into()));
+        app.take_effects();
+        playing(&mut app, "spotify:track:b");
+        assert!(app.take_effects().contains(&Effect::Engine(Command::Pause)));
+    }
+
+    #[test]
+    fn a_playing_screen_wakes_when_something_changes() {
+        let mut app = connected();
+        app.look = Look::Flow;
+        let now = Instant::now();
+        app.on_engine(
+            Event::Playback(PlaybackUpdate::Track(track("spotify:track:a"))),
+            now,
+        );
+        app.on_engine(Event::Playback(PlaybackUpdate::Playing), now);
+        app.on_engine(Event::Playback(PlaybackUpdate::Position(10_400)), now);
+        app.fade_in = None;
+        app.notice = None;
+        app.lyrics = Lyrics::Synced(vec![(10_700, "line".into()), (20_000, "next".into())]);
+        // 200 s over a 101-cell bar: a half cell every second.
+        app.hits.progress = Some(Rect::new(0, 0, 101, 1));
+        let wake = app.next_wake(now).unwrap();
+        // Lyric line at 10.7 s, shown 250 ms early: 50 ms from 10.4 s.
+        let wait = wake.duration_since(now).as_millis();
+        assert!((45..=60).contains(&wait), "woke after {wait} ms");
+
+        app.on_engine(Event::Playback(PlaybackUpdate::Paused), now);
+        assert_eq!(app.next_wake(now), None, "paused: sleeps");
+    }
+
+    #[test]
+    fn dragging_the_bar_seeks_only_when_the_spot_changes() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        app.take_effects();
+        app.hits.progress = Some(Rect::new(10, 5, 101, 1));
+        let mouse = |kind, column| {
+            TermEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let now = Instant::now();
+        app.on_terminal(mouse(MouseEventKind::Down(MouseButton::Left), 60), now);
+        app.on_terminal(mouse(MouseEventKind::Drag(MouseButton::Left), 60), now);
+        app.on_terminal(mouse(MouseEventKind::Drag(MouseButton::Left), 200), now);
+        app.on_terminal(mouse(MouseEventKind::Drag(MouseButton::Left), 210), now);
+        app.on_terminal(mouse(MouseEventKind::Up(MouseButton::Left), 210), now);
+        app.on_terminal(mouse(MouseEventKind::Drag(MouseButton::Left), 30), now);
+        let seeks: Vec<_> = app
+            .take_effects()
+            .into_iter()
+            .filter(|e| matches!(e, Effect::Engine(Command::Seek(_))))
+            .collect();
+        // Halfway, then the end (clamped, once); nothing after letting go.
+        assert_eq!(
+            seeks,
+            vec![
+                Effect::Engine(Command::Seek(100_000)),
+                Effect::Engine(Command::Seek(199_500)),
+            ]
+        );
+    }
+
+    #[test]
+    fn clicking_buttons() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        app.take_effects();
+        app.hits.controls = vec![
+            (Rect::new(0, 0, 4, 1), Control::PlayPause),
+            (Rect::new(10, 0, 10, 1), Control::Volume),
+        ];
+        let click = |column| {
+            TermEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        app.on_terminal(click(2), Instant::now());
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        app.on_terminal(click(16), Instant::now());
+        assert_eq!(app.playback.volume, 70);
+    }
+
+    #[test]
+    fn lyric_cursor_glides_between_neighbours_and_snaps_on_jumps() {
+        let now = Instant::now();
+        let mut cursor = LyricCursor::default();
+        cursor.follow(Some(3), now);
+        assert_eq!(cursor.progress(now), 1.0, "first line: no glide");
+        cursor.follow(Some(4), now);
+        assert_eq!(cursor.previous, Some(3));
+        assert!(cursor.progress(now) < 0.1);
+        assert_eq!(cursor.progress(now + LYRIC_GLIDE), 1.0);
+        cursor.follow(Some(40), now);
+        assert_eq!(cursor.previous, None, "seeking far snaps");
     }
 
     #[test]

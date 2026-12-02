@@ -15,7 +15,7 @@ use super::{logo, widgets};
 use crate::{
     engine::Repeat,
     tui::{
-        app::{App, ArtKey, ArtKind, Panel},
+        app::{App, ArtKey, ArtKind, Control, LYRIC_LEAD_MS, Panel},
         art,
         color::Rgb,
         look::Look,
@@ -552,11 +552,28 @@ fn draw_details_aligned(
         PlayStatus::Loading => (spin, "loading", theme.accent),
         PlayStatus::Idle => ("■", "stopped", theme.muted),
     };
+    let mut status = vec![
+        Span::styled(format!("{glyph} "), theme.fg(colour)),
+        Span::styled(widgets::spaced(label), theme.fg(colour)),
+    ];
+    let heart = match app.liked {
+        Some(true) => Some(Span::styled("♥", theme.fg(theme.accent))),
+        Some(false) => Some(Span::styled("♡", theme.fg(theme.muted))),
+        None => None,
+    };
+    if let Some(heart) = heart
+        && let Some(r) = widgets::row(area, 0)
+    {
+        status.push(Span::raw("   "));
+        status.push(heart);
+        let line = Line::from(status.clone());
+        let x = start_x(r, line.width() as u16, align) + line.width() as u16 - 1;
+        // A little wider than the glyph, so it's easy to hit.
+        let hit = Rect::new(x.saturating_sub(1), r.y, 3, 1).intersection(r);
+        app.hits.controls.push((hit, Control::Like));
+    }
     let rows = [
-        Line::from(vec![
-            Span::styled(format!("{glyph} "), theme.fg(colour)),
-            Span::styled(widgets::spaced(label), theme.fg(colour)),
-        ]),
+        Line::from(status),
         Line::styled(
             widgets::fit(&track.title, width),
             Style::new()
@@ -602,8 +619,13 @@ fn draw_progress(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, no
         Constraint::Length(label_width),
     ])
     .areas(area);
+    let elapsed_colour = if app.scrubbing.is_some() {
+        theme.accent
+    } else {
+        theme.subtle
+    };
     frame.render_widget(
-        Paragraph::new(Span::styled(elapsed, theme.fg(theme.subtle))).alignment(Alignment::Right),
+        Paragraph::new(Span::styled(elapsed, theme.fg(elapsed_colour))).alignment(Alignment::Right),
         left,
     );
     frame.render_widget(
@@ -645,7 +667,40 @@ fn draw_progress(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, no
     frame.render_widget(Paragraph::new(Line::from(spans)), bar);
 }
 
-fn draw_controls(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+/// Where a line of `width` columns starts in `area` with `align`.
+fn start_x(area: Rect, width: u16, align: Alignment) -> u16 {
+    let width = width.min(area.width);
+    match align {
+        Alignment::Left => area.x,
+        Alignment::Center => area.x + (area.width - width) / 2,
+        Alignment::Right => area.right() - width,
+    }
+}
+
+/// Draw `parts` centred in `area`, recording where the clickable ones went.
+fn draw_buttons(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    parts: Vec<(Span<'static>, Option<Control>)>,
+) {
+    let width: usize = parts.iter().map(|(s, _)| s.width()).sum();
+    let mut x = start_x(area, width as u16, Alignment::Center);
+    for (span, control) in &parts {
+        let w = span.width() as u16;
+        if let Some(control) = control {
+            let hit = Rect::new(x, area.y, w, 1).intersection(area);
+            if !hit.is_empty() {
+                app.hits.controls.push((hit, *control));
+            }
+        }
+        x += w;
+    }
+    let line = Line::from(parts.into_iter().map(|(s, _)| s).collect::<Vec<_>>());
+    frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), area);
+}
+
+fn draw_controls(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let on = |active: bool| {
         if active {
             theme.accent_style()
@@ -666,35 +721,70 @@ fn draw_controls(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         .fg(theme.base().into())
         .bg(theme.accent.into())
         .add_modifier(Modifier::BOLD);
-    let line = Line::from(vec![
-        Span::styled("⇄ shuffle", on(app.playback.shuffle)),
-        Span::raw("     "),
-        Span::styled("◀◀", theme.fg(theme.text)),
-        Span::raw("   "),
-        Span::styled(play, button),
-        Span::raw("   "),
-        Span::styled("▶▶", theme.fg(theme.text)),
-        Span::raw("     "),
-        Span::styled(repeat, on(app.playback.repeat != Repeat::Off)),
-    ]);
-    frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), area);
+    let gap = |n: usize| (Span::raw(" ".repeat(n)), None);
+    let parts = vec![
+        (
+            Span::styled("⇄ shuffle", on(app.playback.shuffle)),
+            Some(Control::Shuffle),
+        ),
+        gap(5),
+        (
+            Span::styled("◀◀", theme.fg(theme.text)),
+            Some(Control::Previous),
+        ),
+        gap(3),
+        (Span::styled(play, button), Some(Control::PlayPause)),
+        gap(3),
+        (
+            Span::styled("▶▶", theme.fg(theme.text)),
+            Some(Control::Next),
+        ),
+        gap(5),
+        (
+            Span::styled(repeat, on(app.playback.repeat != Repeat::Off)),
+            Some(Control::Repeat),
+        ),
+    ];
+    draw_buttons(frame, app, area, parts);
 }
 
-fn draw_volume(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+fn draw_volume(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let volume = app.playback.volume;
-    let filled = (usize::from(volume) + 5) / 10;
-    let line = Line::from(vec![
-        Span::styled("vol ", theme.fg(theme.muted)),
-        Span::styled("▰".repeat(filled), theme.fg(theme.accent)),
-        Span::styled("▱".repeat(10 - filled.min(10)), theme.fg(theme.border)),
-        Span::styled(format!(" {volume:>3}%"), theme.fg(theme.subtle)),
-    ]);
-    frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), area);
+    let filled = ((usize::from(volume) + 5) / 10).min(10);
+    let parts = vec![
+        (Span::styled("vol ", theme.fg(theme.muted)), None),
+        (
+            Span::styled("▰".repeat(filled), theme.fg(theme.accent)),
+            Some(Control::Volume),
+        ),
+        (
+            Span::styled("▱".repeat(10 - filled), theme.fg(theme.border)),
+            Some(Control::Volume),
+        ),
+        (
+            Span::styled(format!(" {volume:>3}%"), theme.fg(theme.subtle)),
+            None,
+        ),
+    ];
+    draw_buttons(frame, app, area, parts);
+    // The two halves of the bar click as one.
+    let bar: Vec<Rect> = app
+        .hits
+        .controls
+        .iter()
+        .filter(|(_, c)| *c == Control::Volume)
+        .map(|(r, _)| *r)
+        .collect();
+    if let Some(first) = bar.first() {
+        let whole = bar.iter().fold(*first, |a, r| a.union(*r));
+        app.hits.controls.retain(|(_, c)| *c != Control::Volume);
+        app.hits.controls.push((whole, Control::Volume));
+    }
 }
 
 // ---- lyrics and queue ---------------------------------------------------
 
-fn draw_panel(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+fn draw_panel(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
     let [tabs, _, body] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -727,7 +817,14 @@ fn draw_panel(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Inst
     }
 }
 
-fn draw_lyrics(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+fn draw_lyrics(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    // Follow the sung line first: the glide below needs to know it.
+    if let Lyrics::Synced(text) = &app.lyrics {
+        let position = app.playback.position(now).saturating_add(LYRIC_LEAD_MS);
+        let line = Lyrics::current_line(text, position);
+        app.lyric_cursor.follow(line, now);
+    }
+    let app = &*app;
     let width = area.width as usize;
     let message = |text: &str| Line::styled(text.to_owned(), theme.fg(theme.muted));
     let lines: Vec<Line> = match &app.lyrics {
@@ -752,41 +849,57 @@ fn draw_lyrics(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Ins
                 .collect()
         }
         Lyrics::Synced(text) => {
-            // A small lead so the line appears as it's sung, not after.
-            let position = app.playback.position(now).saturating_add(250);
-            let current = Lyrics::current_line(text, position);
+            let cursor = app.lyric_cursor;
+            let current = cursor.current;
+            let t = ease(cursor.progress(now));
             let height = area.height as usize;
             // A blank row between lines when there's room: easier to read.
             let gap = if height >= 16 { 2 } else { 1 };
-            let focus_row = height * 2 / 5 / gap;
-            let first = current.unwrap_or(0) as isize - focus_row as isize;
+            let focus_row = (height * 2 / 5 / gap * gap) as f32;
+            // The lines glide up into place rather than jumping: the scroll
+            // position (in rows) eases from the last line to this one.
+            let to = current.unwrap_or(0) as f32 * gap as f32;
+            let from = cursor.previous.map_or(to, |p| p as f32 * gap as f32);
+            let scroll = (from + (to - from) * t).round() as isize - focus_row as isize;
+            let highlight = theme.accent.mix(theme.text, 0.25);
+            // How faded a line is, 0 (bright) to 1 (gone), for the line sung.
+            let fade_for = |index: usize, sung: Option<usize>| -> f32 {
+                match sung {
+                    Some(c) if c == index => 0.0,
+                    _ => {
+                        let distance = sung.map_or(index + 1, |c| c.abs_diff(index));
+                        let past = sung.is_some_and(|c| index < c);
+                        (0.12 + distance as f32 * 0.09 + if past { 0.12 } else { 0.0 }).min(0.62)
+                    }
+                }
+            };
+            let colour_for = |fade: f32| -> Rgb {
+                if fade <= 0.0 {
+                    highlight
+                } else {
+                    theme.text.mix(theme.base(), fade)
+                }
+            };
             (0..height as isize)
                 .map(|row| {
-                    if !(row as usize).is_multiple_of(gap) {
+                    let virtual_row = scroll + row;
+                    if virtual_row < 0 || !(virtual_row as usize).is_multiple_of(gap) {
                         return Line::default();
                     }
-                    let index = first + row / gap as isize;
-                    if index < 0 || index as usize >= text.len() {
+                    let index = virtual_row as usize / gap;
+                    if index >= text.len() {
                         return Line::default();
                     }
-                    let index = index as usize;
                     let words = widgets::fit(&text[index].1, width);
-                    match current {
-                        // The line being sung: bright, bold and in the accent.
-                        Some(c) if c == index => Line::styled(
-                            words,
-                            theme
-                                .accent_style()
-                                .fg(theme.accent.mix(theme.text, 0.25).into()),
-                        ),
-                        _ => {
-                            let distance = current.map_or(index + 1, |c| c.abs_diff(index));
-                            let past = current.is_some_and(|c| index < c);
-                            let fade =
-                                0.12 + distance as f32 * 0.09 + if past { 0.12 } else { 0.0 };
-                            Line::styled(words, Style::new().fg(theme.faded(fade.min(0.62))))
-                        }
+                    // Colours cross-fade from the last line's look to this one's.
+                    let before = colour_for(fade_for(index, cursor.previous.or(current)));
+                    let after = colour_for(fade_for(index, current));
+                    let colour = if t < 1.0 { before.mix(after, t) } else { after };
+                    let mut style = Style::new().fg(colour.into());
+                    if current == Some(index) && t > 0.5 {
+                        style = style.add_modifier(Modifier::BOLD);
                     }
+                    Line::styled(words, style)
                 })
                 .collect()
         }
@@ -845,4 +958,52 @@ fn draw_queue(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Inst
             .collect(),
     };
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// A small window (a tmux pane, a corner of the screen): the song, the
+/// progress bar and the play state, nothing else.
+pub fn draw_compact(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let Some(track) = app.playback.track.clone() else {
+        return;
+    };
+    let area = widgets::inset(area, 1, 0);
+    let rows = area.height.min(4);
+    let area = widgets::centered(area, area.width, rows);
+    let glyph = match app.playback.status {
+        PlayStatus::Playing => "▶",
+        PlayStatus::Paused => "❚❚",
+        PlayStatus::Loading => widgets::spinner(now.duration_since(app.started).as_millis()),
+        PlayStatus::Idle => "■",
+    };
+    let heart = match app.liked {
+        Some(true) => " ♥",
+        _ => "",
+    };
+    let width = area.width as usize;
+    let title_room = width.saturating_sub(4 + heart.len());
+    let title = widgets::fit(&track.title, title_room);
+    let used = unicode_width::UnicodeWidthStr::width(title.as_str()) + 3 + heart.len();
+    let artist_room = width.saturating_sub(used + 3);
+    let mut spans = vec![
+        Span::styled(format!("{glyph} "), theme.fg(theme.accent)),
+        Span::styled(title, widgets::bold().fg(theme.text.into())),
+        Span::styled(heart, theme.fg(theme.accent)),
+    ];
+    if artist_room > 4 {
+        spans.push(Span::styled(
+            format!("  {}", widgets::fit(&track.artist_line(), artist_room)),
+            theme.fg(theme.subtle),
+        ));
+    }
+    let mut row = 0;
+    if let Some(r) = widgets::row(area, row) {
+        frame.render_widget(Paragraph::new(Line::from(spans)), r);
+        row += 1;
+    }
+    if rows >= 3 {
+        row += 1;
+    }
+    if let Some(r) = widgets::row(area, row) {
+        draw_progress(frame, app, theme, r, now);
+    }
 }
