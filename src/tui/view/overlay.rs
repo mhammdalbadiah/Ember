@@ -344,6 +344,8 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("0 – 9", "jump to 0 – 90 %"),
         ("+  -", "volume (or scroll)"),
         ("m", "mute"),
+        ("f", "like / unlike the song (♥)"),
+        ("z", "sleep timer: 15 – 90 min, end of song"),
         ("s", "shuffle"),
         ("r", "repeat: off, all, one"),
         ("/", "search"),
@@ -353,6 +355,7 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("d", "choose a device"),
         ("tab", "lyrics / up next"),
         ("t", "theme: Flow, Vinyl, Wave, Glass"),
+        ("click", "buttons, ♥, volume; drag the bar to seek"),
         ("X", "sign out"),
         ("q", "quit"),
     ];

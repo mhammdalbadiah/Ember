@@ -227,6 +227,24 @@ impl Api {
             .map(drop)
     }
 
+    /// Save items (songs, albums…) to the user's library.
+    pub async fn save_to_library(&self, uris: &[&str]) -> Result<(), ApiError> {
+        let path = format!("/me/library?uris={}", encode(&uris.join(",")));
+        self.send(Method::PUT, &path, None).await.map(drop)
+    }
+
+    /// Remove items from the user's library.
+    pub async fn remove_from_library(&self, uris: &[&str]) -> Result<(), ApiError> {
+        let path = format!("/me/library?uris={}", encode(&uris.join(",")));
+        self.send(Method::DELETE, &path, None).await.map(drop)
+    }
+
+    /// Whether each item is in the user's library, in the same order.
+    pub async fn library_contains(&self, uris: &[&str]) -> Result<Vec<bool>, ApiError> {
+        let path = format!("/me/library/contains?uris={}", encode(&uris.join(",")));
+        Ok(self.get_json::<Vec<bool>>(&path).await?.unwrap_or_default())
+    }
+
     /// What plays after the current item.
     pub async fn queue(&self) -> Result<Vec<Item>, ApiError> {
         Ok(self

@@ -31,6 +31,8 @@ pub enum Command {
     /// Try to connect again right away after a failure.
     Retry,
     PlayPause,
+    /// Pause (never resume), for the sleep timer.
+    Pause,
     Next,
     Previous,
     /// Volume in librespot's range, `0..=u16::MAX`.
@@ -52,6 +54,13 @@ pub enum Command {
     LoadPlaylists,
     /// Fetch what plays next; answered with [`Event::Queue`].
     LoadQueue,
+    /// Save a song to Liked Songs, or remove it; answered with [`Event::Liked`].
+    SetLiked {
+        uri: String,
+        liked: bool,
+    },
+    /// Ask whether a song is in Liked Songs; answered with [`Event::Liked`].
+    CheckLiked(String),
     /// Move playback to another Spotify device.
     TransferTo(String),
     /// Use a different Spotify client ID for the next sign-in. Empty means
@@ -79,6 +88,11 @@ pub enum Event {
     Playlists(Vec<CatalogItem>),
     /// Tracks that play after the current one.
     Queue(Vec<TrackInfo>),
+    /// Whether a song is in the user's Liked Songs.
+    Liked {
+        uri: String,
+        liked: bool,
+    },
     /// Something the user should know about. Shown briefly.
     Notice(String),
     /// The engine has shut down; the app can exit.
