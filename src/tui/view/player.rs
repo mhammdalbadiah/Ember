@@ -22,6 +22,7 @@ use crate::{
         lyrics::Lyrics,
         media::Picture,
         playback::{PlayStatus, format_time},
+        spectrum,
         theme::{self, Theme},
     },
 };
@@ -322,8 +323,10 @@ fn ease(t: f32) -> f32 {
 }
 
 /// Wave's bars, from the bottom up in eighths of a cell.
-fn draw_bars(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+fn draw_bars(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
     if area.height == 0 || area.width < 4 {
+        // No room for bars: nothing left moving that would keep redrawing.
+        app.bars = spectrum::Motion::default();
         return;
     }
     const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -333,10 +336,19 @@ fn draw_bars(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Insta
             .bytes()
             .fold(7u64, |h, b| h.wrapping_mul(31) ^ u64::from(b))
     });
-    // The clock, not the song's position: the bars keep moving while the
-    // position is still on its way from Spotify.
-    let t = now.duration_since(app.started).as_secs_f32();
-    let bars = art::wave_bars(count, t, seed, app.playback.is_moving());
+    // The computer's sound when Ember can hear it, else the pattern (on the
+    // clock, not the song's position, so it moves while the position is on
+    // its way from Spotify). Paused: nothing, and the bars sink to rest.
+    let targets = app.playback.is_moving().then(|| {
+        app.heard
+            .as_deref()
+            .and_then(|h| spectrum::fresh(h, now))
+            .map(|bands| spectrum::resample(&bands, count))
+            .unwrap_or_else(|| {
+                spectrum::pattern(count, now.duration_since(app.started).as_secs_f32(), seed)
+            })
+    });
+    let bars = app.bars.step(targets.as_deref(), count, now).to_vec();
     let rows = area.height;
     let buf = frame.buffer_mut();
     for (i, level) in bars.iter().enumerate() {

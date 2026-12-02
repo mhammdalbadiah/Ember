@@ -16,11 +16,13 @@ mod lyrics;
 mod media;
 mod palette;
 mod playback;
+mod spectrum;
 mod theme;
 mod view;
 
 pub use bidi::BidiMode;
 pub use look::Look;
+pub use spectrum::BarsSource;
 
 use std::{
     io::{self, Write},
@@ -79,6 +81,8 @@ pub struct Options {
     pub bidi: BidiMode,
     /// A theme for this run only, instead of the saved one.
     pub look: Option<Look>,
+    /// What Wave's bars follow.
+    pub bars: BarsSource,
 }
 
 impl Default for Options {
@@ -89,6 +93,7 @@ impl Default for Options {
             mouse: true,
             bidi: BidiMode::Auto,
             look: None,
+            bars: BarsSource::Auto,
         }
     }
 }
@@ -145,6 +150,10 @@ async fn event_loop(
     app.graphics = media.graphics_protocol().is_some();
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
     app.logo_animated = !app.cover_blocks_overlays;
+    app.bars_source = options.bars;
+    // Listens to the computer's sound while Wave shows (Linux).
+    let mut listener: Option<spectrum::Listener> = None;
+    let mut listen_failed = false;
     let logo_background = options
         .paint_background
         .then(|| theme::Theme::new(theme::DEFAULT_ACCENT, true).base());
@@ -245,6 +254,15 @@ async fn event_loop(
                     tokio::task::spawn_blocking(move || look.save(&path));
                 }
             }
+        }
+        if app.wants_to_listen() {
+            if listener.is_none() && !listen_failed {
+                listener = spectrum::Listener::start();
+                listen_failed = listener.is_none();
+                app.heard = listener.as_ref().map(spectrum::Listener::heard);
+            }
+        } else if listener.take().is_some() {
+            app.heard = None;
         }
         if app.quitting() {
             break;

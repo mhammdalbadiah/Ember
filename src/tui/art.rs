@@ -2,7 +2,7 @@
 //! (Vinyl), the covers either side (Flow) and the blurred backdrop (Glass).
 //! All of it runs on a blocking thread, never on the UI.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use image::{DynamicImage, Rgba, RgbaImage, imageops::FilterType};
 
@@ -393,37 +393,6 @@ impl Backdrop {
     }
 }
 
-/// Bars for Wave: `count` heights from 0 to 1 at `t` seconds into the song.
-/// Ember can't hear the audio (Spotify plays it), so the bars are a lively
-/// pattern that keeps to a steady beat and falls quiet when paused.
-pub fn wave_bars(count: usize, t: f32, seed: u64, playing: bool) -> Vec<f32> {
-    (0..count)
-        .map(|i| {
-            if !playing {
-                return 0.06 + 0.04 * hash01(seed, i as u64);
-            }
-            let x = i as f32 / count.max(1) as f32;
-            let phase = hash01(seed, i as u64) * TAU;
-            let speed = 0.6 + hash01(seed ^ 0x9E37, i as u64) * 1.6;
-            // A beat around 120 BPM that every bar shares.
-            let beat = (1.0 - ((t * 2.0).fract())).powi(3);
-            // Lower bars (left) carry more weight, like a real spectrum.
-            let tilt = 1.0 - x * 0.45;
-            let wobble = 0.5 + 0.5 * (t * speed * PI + phase).sin();
-            let ripple = 0.5 + 0.5 * (t * 1.3 - x * 6.0).sin();
-            (0.12 + tilt * (0.42 * wobble + 0.26 * ripple + 0.22 * beat * wobble)).clamp(0.04, 1.0)
-        })
-        .collect()
-}
-
-fn hash01(seed: u64, i: u64) -> f32 {
-    let mut z = seed.wrapping_add(i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    (z >> 40) as f32 / (1u64 << 24) as f32
-}
-
 fn paint(background: Option<Rgb>, colour: Rgb, alpha: f32) -> Rgba<u8> {
     match background {
         Some(bg) => {
@@ -574,14 +543,5 @@ mod tests {
         // Blurred: nowhere near the pure checker colours.
         assert!(mid.0 < 230 && mid.2 < 230, "{mid:?}");
         let _ = (a, z);
-    }
-
-    #[test]
-    fn bars_stay_in_range_and_rest_when_paused() {
-        let bars = wave_bars(40, 12.3, 7, true);
-        assert!(bars.iter().all(|b| (0.0..=1.0).contains(b)));
-        let quiet = wave_bars(40, 12.3, 7, false);
-        assert!(quiet.iter().all(|b| *b < 0.11));
-        assert_ne!(wave_bars(40, 1.0, 7, true), wave_bars(40, 1.4, 7, true));
     }
 }
