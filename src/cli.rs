@@ -62,6 +62,17 @@ pub struct Cli {
         default_value = "auto"
     )]
     pub bidi: tui::BidiMode,
+    /// What Wave's bars follow: auto (the computer's sound on Linux, via
+    /// parec or pw-record, else a pattern) or pattern. Also read from
+    /// EMBER_BARS.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "EMBER_BARS",
+        default_value = "auto"
+    )]
+    pub bars: tui::BarsSource,
     /// Player theme for this run: flow, vinyl, wave or glass. Press t in
     /// the player to pick one and keep it. Also read from EMBER_THEME.
     #[arg(long, global = true, value_enum, env = "EMBER_THEME")]
@@ -144,6 +155,7 @@ pub fn main(config: AppConfig) -> ExitCode {
             mouse: !cli.no_mouse,
             bidi: cli.bidi,
             look: cli.theme,
+            bars: cli.bars,
         };
         return match tui::run(config, options) {
             Ok(()) => ExitCode::SUCCESS,

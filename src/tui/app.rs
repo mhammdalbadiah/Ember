@@ -24,6 +24,7 @@ use super::{
     lyrics::Lyrics,
     media::{self, Cover, Loaded, Picture},
     playback::{PlayStatus, Playback},
+    spectrum::{BarsSource, Heard, Motion},
     theme::{self, AccentFade, DEFAULT_ACCENT, Theme},
 };
 use crate::{
@@ -357,6 +358,11 @@ pub struct App {
     pub lyric_cursor: LyricCursor,
     /// Where the left button went down on the progress bar, while dragging.
     pub scrubbing: Option<u32>,
+    /// Wave's bars as they move.
+    pub bars: Motion,
+    pub bars_source: BarsSource,
+    /// The computer's sound, while Ember listens to it.
+    pub heard: Option<Arc<std::sync::Mutex<Heard>>>,
     liked_cache: HashMap<String, bool>,
     paint_background: bool,
     accent: AccentFade,
@@ -406,6 +412,9 @@ impl App {
             sleep: None,
             lyric_cursor: LyricCursor::default(),
             scrubbing: None,
+            bars: Motion::default(),
+            bars_source: BarsSource::Auto,
+            heard: None,
             liked_cache: HashMap::new(),
             paint_background,
             accent: AccentFade::new(DEFAULT_ACCENT),
@@ -445,6 +454,14 @@ impl App {
 
     pub fn quitting(&self) -> bool {
         self.quitting
+    }
+
+    /// Whether Ember should listen to the computer's sound for Wave's bars.
+    pub fn wants_to_listen(&self) -> bool {
+        self.bars_source == BarsSource::Auto
+            && self.look == Look::Wave
+            && self.in_player()
+            && self.playback.track.is_some()
     }
 
     /// Whether the player (rather than the sign-in screen) is showing.
@@ -525,7 +542,9 @@ impl App {
         // Playing animates only the themes with moving pictures; otherwise
         // the loop wakes exactly when something changes.
         let moving = self.in_player()
-            && ((self.look == Look::Wave && self.playback.is_moving())
+            && ((self.look == Look::Wave
+                && self.playback.track.is_some()
+                && (self.playback.is_moving() || !self.bars.at_rest()))
                 || (self.look == Look::Vinyl
                     && self.playback.is_playing()
                     && self.logo_animated
@@ -1636,8 +1655,9 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
     {
         // Whole-screen colour changes: 30 a second keeps the output modest.
         Duration::from_millis(33)
-    } else if app.look == Look::Wave && app.playback.is_moving() && app.in_player() {
-        Duration::from_millis(50)
+    } else if app.look == Look::Wave && app.in_player() {
+        // The bars, like cava: 60 frames a second, a small area to redraw.
+        Duration::from_millis(16)
     } else if playing && app.look == Look::Vinyl && app.logo_animated {
         // One frame of the record per tick, 24 a second.
         let frame = super::art::VINYL_TURN_MS / super::art::VINYL_FRAMES as u32;

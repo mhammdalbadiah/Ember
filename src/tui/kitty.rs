@@ -175,12 +175,15 @@ impl Widget for &KittyImage {
                 if let Some(t) = transmit.take() {
                     symbol.push_str(&t);
                 }
+                // Every cell names its own row, column and image. Cells
+                // without them inherit from the cell to their left, and
+                // Ghostty works that out when it draws: next to another
+                // image (the record's label over the record), they'd lose
+                // their place and show nothing.
                 symbol.push(PLACEHOLDER);
-                if x == 0 {
-                    symbol.push(diacritic(y));
-                    symbol.push(diacritic(0));
-                    symbol.push(diacritic(u16::from(extra)));
-                }
+                symbol.push(diacritic(y));
+                symbol.push(diacritic(x));
+                symbol.push(diacritic(u16::from(extra)));
                 cell.set_symbol(&symbol).set_fg(fg).set_diff_option(one);
             }
         }

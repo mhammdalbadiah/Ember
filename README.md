@@ -171,10 +171,14 @@ every 8 seconds. It follows the song, so it stops when you pause. The record
 is sent to the terminal during its first turn (about 25 MB, compressed);
 after that each frame is only a few kilobytes.
 
-**Wave**'s bars move to a steady beat while a song plays and rest when you
-pause. Spotify plays the sound, not Ember, and Spotify no longer shares
-audio analysis with new apps, so the bars are a lively pattern rather than
-a real spectrum.
+**Wave**'s bars move like [cava](https://github.com/karlstav/cava): they
+jump up fast, fall back with gravity, and sink slowly to rest when you
+pause. On Linux Ember listens to what your computer is playing (the
+default output's monitor, through `parec` or `pw-record`, both part of
+Fedora's PipeWire) and the bars show the real spectrum. Nothing is
+recorded or sent anywhere. When Ember can't hear the song (macOS, or
+Spotify playing on another device) the bars follow a lively pattern on a
+steady beat instead. `--bars pattern` always uses the pattern.
 
 ## Terminals
 
