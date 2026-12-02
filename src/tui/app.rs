@@ -358,6 +358,9 @@ pub struct App {
     pub lyric_cursor: LyricCursor,
     /// Where the left button went down on the progress bar, while dragging.
     pub scrubbing: Option<u32>,
+    /// The record last shown in Vinyl: it keeps turning while the next
+    /// song's record is made.
+    pub last_record: Option<ArtKey>,
     /// Wave's bars as they move.
     pub bars: Motion,
     pub bars_source: BarsSource,
@@ -412,6 +415,7 @@ impl App {
             sleep: None,
             lyric_cursor: LyricCursor::default(),
             scrubbing: None,
+            last_record: None,
             bars: Motion::default(),
             bars_source: BarsSource::Auto,
             heard: None,
@@ -545,6 +549,8 @@ impl App {
             && ((self.look == Look::Wave
                 && self.playback.track.is_some()
                 && (self.playback.is_moving() || !self.bars.at_rest()))
+                || (matches!(self.look, Look::Cassette | Look::Aurora)
+                    && self.playback.is_playing())
                 || (self.look == Look::Vinyl
                     && self.playback.is_playing()
                     && self.logo_animated
@@ -973,6 +979,11 @@ impl App {
         self.art.get(&key).map(Vec::as_slice)
     }
 
+    /// Theme art if it's ready, without asking for it.
+    pub fn art_ready(&self, key: &ArtKey) -> Option<&[Picture]> {
+        self.art.get(key).map(Vec::as_slice)
+    }
+
     /// After drawing: theme art to make, for covers that have loaded.
     pub fn wanted_art(&mut self) -> Vec<ArtJob> {
         let wanted = std::mem::take(&mut self.art_wanted);
@@ -1211,7 +1222,7 @@ impl App {
                     *selected = step(*selected, Look::ALL.len(), up);
                     self.look = Look::ALL[*selected];
                     self.fade_in = Some((now, LOOK_FADE));
-                } else if let KeyCode::Char(c @ '1'..='4') = key.code {
+                } else if let KeyCode::Char(c @ '1'..='7') = key.code {
                     *selected = usize::from(c as u8 - b'1');
                     if self.look != Look::ALL[*selected] {
                         self.look = Look::ALL[*selected];
@@ -1658,6 +1669,12 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
     } else if app.look == Look::Wave && app.in_player() {
         // The bars, like cava: 60 frames a second, a small area to redraw.
         Duration::from_millis(16)
+    } else if playing && app.look == Look::Cassette {
+        // The reels: smooth, and only the window changes.
+        Duration::from_millis(33)
+    } else if playing && app.look == Look::Aurora {
+        // The sky drifts slowly; 15 frames a second is plenty.
+        Duration::from_millis(66)
     } else if playing && app.look == Look::Vinyl && app.logo_animated {
         // One frame of the record per tick, 24 a second.
         let frame = super::art::VINYL_TURN_MS / super::art::VINYL_FRAMES as u32;

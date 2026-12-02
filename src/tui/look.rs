@@ -16,10 +16,24 @@ pub enum Look {
     Wave,
     /// Frosted panels over a blur of the album art.
     Glass,
+    /// A cassette whose reels wind the tape from one side to the other.
+    Cassette,
+    /// Northern lights in the album's colours, drifting while it plays.
+    Aurora,
+    /// Just the words: big, calm lyrics and the song along the bottom.
+    Focus,
 }
 
 impl Look {
-    pub const ALL: [Look; 4] = [Look::Flow, Look::Vinyl, Look::Wave, Look::Glass];
+    pub const ALL: [Look; 7] = [
+        Look::Flow,
+        Look::Vinyl,
+        Look::Wave,
+        Look::Glass,
+        Look::Cassette,
+        Look::Aurora,
+        Look::Focus,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -27,6 +41,9 @@ impl Look {
             Look::Vinyl => "Vinyl",
             Look::Wave => "Wave",
             Look::Glass => "Glass",
+            Look::Cassette => "Cassette",
+            Look::Aurora => "Aurora",
+            Look::Focus => "Focus",
         }
     }
 
@@ -36,6 +53,9 @@ impl Look {
             Look::Vinyl => "Your album on a record turning slowly",
             Look::Wave => "A warm glow and bars that move to the beat",
             Look::Glass => "Frosted panels on a blur of the album art",
+            Look::Cassette => "A tape winding from reel to reel as it plays",
+            Look::Aurora => "Northern lights in the colours of the album",
+            Look::Focus => "Big, calm lyrics and nothing else",
         }
     }
 
@@ -45,6 +65,9 @@ impl Look {
             Look::Vinyl => "vinyl",
             Look::Wave => "wave",
             Look::Glass => "glass",
+            Look::Cassette => "cassette",
+            Look::Aurora => "aurora",
+            Look::Focus => "focus",
         }
     }
 

@@ -9,12 +9,15 @@ A fast, beautiful Spotify player for your terminal, written in Rust.
 - **Album art in the terminal.** Real pixels in kitty, WezTerm, Ghostty, foot,
   Konsole and iTerm2 (kitty, sixel or iTerm2 protocols); crisp half blocks
   everywhere else.
-- **Four themes, four layouts** (press `t`): **Flow** centres the cover
+- **Seven themes, seven layouts** (press `t`): **Flow** centres the cover
   between the songs before and after, with lyrics below; **Vinyl** puts
   your album on a record turning slowly and smoothly on the right, lyrics
   on the left; **Wave** sets the cover and song side by side on a stage
   above the lyrics, with a warm glow and bars along the bottom; **Glass**
-  lays frosted panels over a blur of the album art. Switching themes or
+  lays frosted panels over a blur of the album art; **Cassette** winds a
+  tape from reel to reel as the song plays; **Aurora** hangs northern
+  lights in the album's colours over the screen; **Focus** leaves only big,
+  calm lyrics and the song along the bottom. Switching themes or
   songs fades in softly. See [Themes](#themes).
 - **Colours that follow the music.** The accent colour is taken from the
   cover (k-means clustering) and glides to the next one over a second and a
@@ -159,7 +162,7 @@ right-to-left text to the terminal (Konsole is detected automatically).
 *Flow, Vinyl, Wave and Glass, here drawn with half blocks. In Ghostty and
 kitty the covers and the record are real pixels.*
 
-Press `t`, move with `↑` `↓` (or `1`–`4`) to preview, `enter` to keep the
+Press `t`, move with `↑` `↓` (or `1`–`7`) to preview, `enter` to keep the
 theme or `esc` to go back. Ember remembers your choice. The colours always
 come from the album art, whichever theme you pick.
 
@@ -169,7 +172,20 @@ come from the album art, whichever theme you pick.
 (sharp on Retina), and the label turns at 24 frames a second, one slow turn
 every 8 seconds. It follows the song, so it stops when you pause. The record
 is sent to the terminal during its first turn (about 25 MB, compressed);
-after that each frame is only a few kilobytes.
+after that each frame is only a few kilobytes. The next song's record is
+made ahead of time, and the old one keeps turning until the new one is
+ready, so changing songs never drops back to a flat cover.
+
+**Cassette** draws a tape with the song on its label. The reels are fine
+braille dots, so they're smooth in every terminal: tape winds from the
+left reel to the right one over the song, and the emptier reel turns
+faster, as on a real deck.
+
+**Aurora** moves on the song's clock: the curtains drift while it plays
+and hold still when you pause.
+
+**Focus** is for reading along: the song on one line at the top, the
+lyrics big and spaced out in the middle, the bar and buttons at the bottom.
 
 **Wave**'s bars move like [cava](https://github.com/karlstav/cava): they
 jump up fast, fall back with gravity, and sink slowly to rest when you
@@ -260,7 +276,7 @@ src/
     app.rs           state and input handling; returns effects, does no I/O
     playback.rs      position extrapolation and smoothing
     media.rs         cover download/decode/encode and lyrics, off the UI task
-    look.rs          the four themes and the saved choice
+    look.rs          the seven themes and the saved choice
     art.rs           theme pictures: the record, Flow's neighbours, Glass's blur, Wave's bars
     kitty.rs         small compressed kitty images for animated art (Ghostty, kitty)
     bidi.rs          right-to-left layout and Arabic letter joining

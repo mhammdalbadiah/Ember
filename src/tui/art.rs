@@ -438,6 +438,34 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     distance(p, lerp(a, b, t))
 }
 
+/// How brightly the aurora's `band`th curtain glows at `(x, y)` (0 to 1,
+/// left to right and top to bottom) `t` seconds into the song, 0 to 1.
+///
+/// Each curtain is a wavy ribbon across the top of the sky, with fine
+/// vertical rays and a slow shimmer, fading out towards the bottom so the
+/// words stay easy to read.
+pub fn aurora(x: f32, y: f32, t: f32, band: usize) -> f32 {
+    let b = band as f32;
+    let t = t * 0.11;
+    // The ribbon's height across the sky, drifting.
+    let centre = 0.18
+        + b * 0.12
+        + 0.09 * (x * (2.1 + b * 0.7) + t * (1.0 + b * 0.35) + b * 1.7).sin()
+        + 0.04 * (x * (5.3 - b) - t * 1.9 + b).sin();
+    let thickness = 0.10 + 0.04 * (x * 3.0 + t * 0.8 + b * 2.0).sin();
+    // Curtains hang down from their edge: sharp above, soft below.
+    let d = y - centre;
+    let ribbon = if d < 0.0 {
+        (-(d / (thickness * 0.45)).powi(2)).exp()
+    } else {
+        (-(d / (thickness * 1.6)).powi(2)).exp()
+    };
+    let rays = 0.72 + 0.28 * (x * (46.0 + b * 9.0) + (t * 2.0 + x * 4.0).sin() * 3.0).sin();
+    let shimmer = 0.55 + 0.45 * (x * (1.3 + b * 0.4) - t * (0.9 + b * 0.2) + b * 3.1).sin();
+    let sky = (1.0 - y * 0.9).clamp(0.0, 1.0);
+    (ribbon * rays * shimmer * sky).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
