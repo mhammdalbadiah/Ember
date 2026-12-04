@@ -38,15 +38,18 @@ pub fn init(log_dir: &Path) -> Option<PathBuf> {
     logged_to
 }
 
-/// Record panics in the log before the default handler runs.
+/// Record panics in the log. Only the main thread's panics also go to the
+/// terminal: a background thread that panics (librespot's audio thread when
+/// the sound output won't open, say) is handled by Ember, and printing over
+/// the player would garble the screen.
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
-        log::error!(
-            "panic in thread '{}': {info}",
-            thread.name().unwrap_or("unnamed")
-        );
-        default(info);
+        let name = thread.name().unwrap_or("unnamed");
+        log::error!("panic in thread '{name}': {info}");
+        if name == "main" {
+            default(info);
+        }
     }));
 }

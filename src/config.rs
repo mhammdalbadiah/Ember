@@ -33,6 +33,16 @@ pub fn redirect_uri() -> String {
     format!("http://127.0.0.1:{REDIRECT_PORT}/login")
 }
 
+/// Environment variable that turns Ember's own speaker off (`off`, `0`, `false`, `no`).
+pub const SPEAKER_ENV: &str = "EMBER_SPEAKER";
+
+fn is_off(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "off" | "0" | "false" | "no"
+    )
+}
+
 /// Name shown for Ember in the "Connect to a device" list of other Spotify apps.
 pub const DEVICE_NAME: &str = "Ember";
 
@@ -104,6 +114,9 @@ pub struct AppConfig {
     pub device_name: String,
     pub audio_cache_limit: u64,
     pub paths: AppPaths,
+    /// Play through Ember's own speaker when Spotify allows it. Off with
+    /// `--app` or `EMBER_SPEAKER=off`: then only the Spotify app plays.
+    pub speaker: bool,
 }
 
 impl AppConfig {
@@ -112,7 +125,14 @@ impl AppConfig {
         let paths = AppPaths::resolve();
         let saved = std::fs::read_to_string(paths.client_id_file()).ok();
         Self::from_lookup(
-            |key| std::env::var(key).ok().or_else(|| saved.clone()),
+            |key| {
+                let env = std::env::var(key).ok();
+                if key == CLIENT_ID_ENV {
+                    env.or_else(|| saved.clone())
+                } else {
+                    env
+                }
+            },
             paths,
         )
     }
@@ -134,6 +154,7 @@ impl AppConfig {
             device_name: DEVICE_NAME.to_owned(),
             audio_cache_limit: AUDIO_CACHE_LIMIT_BYTES,
             paths,
+            speaker: !lookup(SPEAKER_ENV).is_some_and(|v| is_off(&v)),
         }
     }
 
@@ -181,6 +202,18 @@ mod tests {
             let config = AppConfig::from_lookup(|_| Some(bad.to_owned()), paths());
             assert_eq!(config.client_id, DEFAULT_CLIENT_ID, "input {bad:?}");
         }
+    }
+
+    #[test]
+    fn speaker_is_on_unless_turned_off() {
+        assert!(AppConfig::from_lookup(|_| None, paths()).speaker);
+        for off in ["off", "0", "FALSE", " no "] {
+            let config =
+                AppConfig::from_lookup(|key| (key == SPEAKER_ENV).then(|| off.to_owned()), paths());
+            assert!(!config.speaker, "{off:?}");
+        }
+        let on = AppConfig::from_lookup(|key| (key == SPEAKER_ENV).then(|| "on".into()), paths());
+        assert!(on.speaker);
     }
 
     #[test]

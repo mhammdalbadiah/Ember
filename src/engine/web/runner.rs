@@ -7,7 +7,10 @@
 use std::{future::pending, time::Duration};
 
 use tokio::{
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    sync::{
+        mpsc::{self, UnboundedReceiver, UnboundedSender},
+        watch,
+    },
     task::JoinHandle,
     time::{Instant, sleep, sleep_until},
 };
@@ -22,7 +25,9 @@ use crate::{
     config::{AppConfig, DEFAULT_CLIENT_ID, is_valid_client_id},
     engine::{
         CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, PlaybackUpdate,
-        Repeat, volume,
+        Repeat,
+        speaker::{Speaker, SpeakerCommand, SpeakerEvent},
+        volume,
     },
 };
 
@@ -49,6 +54,35 @@ const SKIP_POLL: Duration = Duration::from_millis(200);
 const SKIP_WAIT: Duration = Duration::from_secs(4);
 /// How long to wait for the Spotify app to appear after opening it.
 const DEVICE_WAIT: Duration = Duration::from_secs(20);
+/// How long a play request waits for Ember's speaker to finish starting.
+const SPEAKER_WAIT: Duration = Duration::from_secs(10);
+/// How long Spotify may take to list Ember's speaker once it is ready.
+const SPEAKER_LISTING_WAIT: Duration = Duration::from_secs(5);
+/// Give up restarting a speaker that keeps dropping after this many tries.
+const SPEAKER_MAX_RESTARTS: u32 = 6;
+/// Look for speakers or headphones again after this long.
+const SPEAKER_DEVICE_RETRY: Duration = Duration::from_secs(30);
+
+/// Where Ember's own speaker is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeakerState {
+    /// Not running: turned off, not built in, or waiting to restart.
+    Off,
+    /// Signing in and checking that Spotify sends keys.
+    Starting,
+    /// Can play.
+    Ready,
+    /// Spotify won't let Ember play here; the Spotify app plays instead.
+    Unusable,
+}
+
+/// Which device a play request may use when nothing is playing.
+#[derive(Debug, Clone)]
+struct Route {
+    speaker: watch::Receiver<SpeakerState>,
+    /// Ember's device name in Spotify's list.
+    speaker_name: String,
+}
 
 /// A playback request, performed in a background task.
 #[derive(Debug, Clone)]
@@ -63,6 +97,8 @@ enum Action {
     Repeat(Repeat),
     Queue(String),
     Transfer(String),
+    /// Move playback from Ember's speaker to the Spotify app.
+    ToApp,
 }
 
 impl Action {
@@ -83,6 +119,7 @@ impl Action {
             Self::Repeat(mode) => api.set_repeat(*mode, device).await,
             Self::Queue(uri) => api.add_to_queue(uri, device).await,
             Self::Transfer(id) => api.transfer(id, true).await,
+            Self::ToApp => unreachable!("handled in perform_with_device"),
         }
     }
 }
@@ -113,6 +150,11 @@ enum Internal {
     ActionDone {
         session: u64,
         result: Result<(), ApiError>,
+    },
+    /// News from Ember's speaker, tagged with the start it belongs to.
+    Speaker {
+        generation: u64,
+        event: SpeakerEvent,
     },
     /// A search, playlist or queue lookup; the event goes straight to the UI.
     Query {
@@ -194,6 +236,16 @@ pub struct Engine {
     volume: Throttle<u8>,
     seek: Throttle<u32>,
     skip: Option<SkipWait>,
+
+    /// Ember's own speaker, while it runs.
+    speaker: Option<Speaker>,
+    speaker_state: watch::Sender<SpeakerState>,
+    /// Bumped on every speaker start, so news from an old one is ignored.
+    speaker_generation: u64,
+    speaker_restart_at: Option<Instant>,
+    speaker_restarts: u32,
+    /// The speaker's id in Spotify's device list, once seen there.
+    speaker_device: Option<String>,
 }
 
 /// Leading- and trailing-edge throttle for requests that repeat quickly.
@@ -294,6 +346,12 @@ impl Engine {
             volume: Throttle::default(),
             seek: Throttle::default(),
             skip: None,
+            speaker: None,
+            speaker_state: watch::Sender::new(SpeakerState::Off),
+            speaker_generation: 0,
+            speaker_restart_at: None,
+            speaker_restarts: 0,
+            speaker_device: None,
         }
     }
 
@@ -325,12 +383,20 @@ impl Engine {
                 _ = sleep_opt(self.next_devices) => self.start_device_refresh(),
                 _ = sleep_opt(self.volume.send_at) => self.flush_volume(),
                 _ = sleep_opt(self.seek.send_at) => self.flush_seek(),
+                _ = sleep_opt(self.speaker_restart_at) => {
+                    self.speaker_restart_at = None;
+                    self.start_speaker();
+                }
             }
         }
 
         abort(&mut self.sign_in_task);
         abort(&mut self.connect_task);
-        // The Spotify app keeps playing after Ember closes, like any remote.
+        // Music from Ember's own speaker stops with Ember. The Spotify app
+        // keeps playing after Ember closes, like any remote.
+        if let Some(speaker) = self.speaker.take() {
+            speaker.close().await;
+        }
         self.emit(Event::Stopped);
     }
 
@@ -363,21 +429,25 @@ impl Engine {
                 let playing = self.expected_playing();
                 self.optimistic_playing = Some((!playing, Instant::now() + OPTIMISTIC_HOLD));
                 if playing {
-                    self.perform(Action::Pause);
+                    self.perform_or_local(Action::Pause, SpeakerCommand::Pause);
                 } else {
-                    self.perform(Action::Play(PlayTarget::Resume));
+                    self.perform_or_local(Action::Play(PlayTarget::Resume), SpeakerCommand::Play);
                 }
             }
             Command::Pause => {
                 self.optimistic_playing = Some((false, Instant::now() + OPTIMISTIC_HOLD));
-                self.perform(Action::Pause);
+                self.perform_or_local(Action::Pause, SpeakerCommand::Pause);
             }
-            Command::Next => self.skip(Action::Next),
-            Command::Previous => self.skip(Action::Previous),
+            Command::Next => self.skip(Action::Next, SpeakerCommand::Next),
+            Command::Previous => self.skip(Action::Previous, SpeakerCommand::Previous),
             Command::SetVolume(v) => {
                 let now = Instant::now();
                 self.hold_volume_until = Some(now + OPTIMISTIC_HOLD);
-                if let Some(percent) = self.volume.offer(volume::to_percent(v), now) {
+                // Ember's own speaker takes every step at once: no network
+                // round trip, no rate limit.
+                if self.local(SpeakerCommand::Volume(v), CONFIRM_DELAY) {
+                    self.volume.clear();
+                } else if let Some(percent) = self.volume.offer(volume::to_percent(v), now) {
                     self.perform(Action::Volume(percent));
                 }
             }
@@ -392,7 +462,9 @@ impl Engine {
             Command::Seek(ms) => {
                 let now = Instant::now();
                 self.hold_position_until = Some(now + OPTIMISTIC_HOLD);
-                if let Some(ms) = self.seek.offer(ms, now) {
+                if self.local(SpeakerCommand::Seek(ms), CONFIRM_DELAY) {
+                    self.seek.clear();
+                } else if let Some(ms) = self.seek.offer(ms, now) {
                     self.perform(Action::Seek(ms));
                 }
             }
@@ -479,8 +551,12 @@ impl Engine {
         let session = self.session;
         let tx = self.internal_tx.clone();
         let events = self.events.clone();
+        let route = Route {
+            speaker: self.speaker_state.subscribe(),
+            speaker_name: self.config.device_name.clone(),
+        };
         tokio::spawn(async move {
-            let result = perform_with_device(&api, &action, &events).await;
+            let result = perform_with_device(&api, &action, &events, &route).await;
             if let Err(e) = &result {
                 log::warn!("{action:?} failed: {e}");
             }
@@ -488,15 +564,36 @@ impl Engine {
         });
     }
 
+    /// Send a control straight to Ember's speaker when it is the device
+    /// playing, then check the result soon. False when it isn't.
+    fn local(&mut self, command: SpeakerCommand, confirm_in: Duration) -> bool {
+        if !self.speaker_active() {
+            return false;
+        }
+        let sent = self.speaker.as_ref().is_some_and(|s| s.send(command));
+        if sent {
+            self.poll_soon(confirm_in);
+        }
+        sent
+    }
+
+    fn perform_or_local(&mut self, action: Action, command: SpeakerCommand) {
+        if !self.local(command, CONFIRM_DELAY) {
+            self.perform(action);
+        }
+    }
+
     /// Next or previous. The UI has already moved; poll quickly until
     /// Spotify has too, instead of waiting for the regular poll.
-    fn skip(&mut self, action: Action) {
+    fn skip(&mut self, action: Action, command: SpeakerCommand) {
         self.skip = Some(SkipWait {
             from_uri: self.snapshot.track_uri.clone(),
             from_progress: self.snapshot.progress_ms,
             until: Instant::now() + SKIP_WAIT,
         });
-        self.perform(action);
+        if !self.local(command, SKIP_POLL) {
+            self.perform(action);
+        }
     }
 
     /// Run a lookup in the background and pass its result to the UI.
@@ -681,6 +778,7 @@ impl Engine {
         self.poll_in_flight = false;
         self.devices_in_flight = false;
         self.skip = None;
+        self.stop_speaker();
         self.reset_playback();
         self.emit_state(ConnectionState::SignedOut { message });
     }
@@ -760,6 +858,9 @@ impl Engine {
                 self.next_devices = Some(Instant::now() + DEVICE_REFRESH);
                 match result {
                     Ok(devices) => {
+                        if self.speaker_ready() {
+                            self.speaker_device = speaker_id(&devices, &self.config.device_name);
+                        }
                         self.set_devices(devices.iter().filter_map(Device::info).collect())
                     }
                     Err(e) => log::debug!("device refresh failed: {e}"),
@@ -770,6 +871,9 @@ impl Engine {
                 Ok(()) => self.poll_soon(CONFIRM_DELAY),
                 Err(e) => self.on_action_failed(e).await,
             },
+            Internal::Speaker { generation, event } if generation == self.speaker_generation => {
+                self.on_speaker(event);
+            }
             Internal::Query { session, result } if session == self.session => match result {
                 Ok(Some(event)) => self.emit(event),
                 Ok(None) => {}
@@ -807,6 +911,7 @@ impl Engine {
                 self.user = Some(user);
                 self.next_poll = Some(Instant::now());
                 self.next_devices = Some(Instant::now());
+                self.start_speaker();
             }
             Err(ApiError::SignInRequired) => {
                 token::delete(&self.config.paths.token_file()).await;
@@ -1038,6 +1143,11 @@ impl Engine {
         }
 
         let device_id = device.and_then(|d| d.id.clone());
+        if self.speaker_ready()
+            && let Some(device) = device.filter(|d| d.name == self.config.device_name)
+        {
+            self.speaker_device = device.id.clone();
+        }
         if device_id != self.snapshot.device_id {
             self.snapshot.device_id = device_id.clone();
             let known = device_id
@@ -1080,6 +1190,107 @@ impl Engine {
         }
     }
 
+    // ---- Ember's own speaker ---------------------------------------------
+
+    fn start_speaker(&mut self) {
+        if !self.config.speaker || self.speaker.is_some() {
+            return;
+        }
+        if *self.speaker_state.borrow() == SpeakerState::Unusable {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        self.speaker_generation += 1;
+        let generation = self.speaker_generation;
+        let tx = self.internal_tx.clone();
+        self.speaker = Speaker::start(
+            &self.config,
+            api,
+            self.snapshot.track_uri.clone(),
+            move |event| {
+                let _ = tx.send(Internal::Speaker { generation, event });
+            },
+        );
+        if self.speaker.is_some() {
+            self.set_speaker_state(SpeakerState::Starting);
+        }
+    }
+
+    /// Stop the speaker and forget everything about it (signing out).
+    fn stop_speaker(&mut self) {
+        self.speaker_generation += 1;
+        if let Some(speaker) = self.speaker.take() {
+            tokio::spawn(speaker.close());
+        }
+        self.speaker_device = None;
+        self.speaker_restart_at = None;
+        self.speaker_restarts = 0;
+        self.set_speaker_state(SpeakerState::Off);
+    }
+
+    fn on_speaker(&mut self, event: SpeakerEvent) {
+        log::info!("speaker: {event:?}");
+        let was_active = self.speaker_active();
+        match event {
+            SpeakerEvent::Ready => {
+                self.speaker_restarts = 0;
+                self.set_speaker_state(SpeakerState::Ready);
+                // Learn its id in Spotify's list.
+                self.next_devices = Some(Instant::now());
+            }
+            SpeakerEvent::Unusable(why) => {
+                if let Some(speaker) = self.speaker.take() {
+                    tokio::spawn(speaker.close());
+                }
+                self.speaker_device = None;
+                self.notice(&why.user_message());
+                if why.may_recover() {
+                    self.set_speaker_state(SpeakerState::Off);
+                    self.speaker_restart_at = Some(Instant::now() + SPEAKER_DEVICE_RETRY);
+                } else {
+                    self.set_speaker_state(SpeakerState::Unusable);
+                }
+                if was_active {
+                    self.perform(Action::ToApp);
+                }
+            }
+            SpeakerEvent::Lost => {
+                // The task has ended already.
+                self.speaker = None;
+                self.speaker_device = None;
+                self.set_speaker_state(SpeakerState::Off);
+                if self.speaker_restarts < SPEAKER_MAX_RESTARTS {
+                    let delay = backoff(self.speaker_restarts);
+                    self.speaker_restarts += 1;
+                    self.speaker_restart_at = Some(Instant::now() + delay);
+                    if was_active {
+                        self.notice("Ember's player lost its connection. Reconnecting…");
+                    }
+                } else {
+                    self.notice(
+                        "Ember's player keeps losing its connection, so Ember plays through \
+                         the Spotify app for now.",
+                    );
+                }
+            }
+        }
+    }
+
+    fn set_speaker_state(&self, state: SpeakerState) {
+        self.speaker_state.send_replace(state);
+    }
+
+    fn speaker_ready(&self) -> bool {
+        *self.speaker_state.borrow() == SpeakerState::Ready
+    }
+
+    /// Whether Ember's own speaker is the device playing.
+    fn speaker_active(&self) -> bool {
+        self.speaker_ready()
+            && self.speaker_device.is_some()
+            && self.speaker_device == self.snapshot.device_id
+    }
+
     // ---- helpers -------------------------------------------------------
 
     fn emit_state(&self, state: ConnectionState) {
@@ -1095,36 +1306,88 @@ impl Engine {
     }
 }
 
-/// Perform an action; if nothing is active, pick a device (opening the
-/// Spotify app if necessary) and try again there.
+/// Perform an action; if nothing is active, pick a device (Ember's own
+/// speaker when it can play, else the Spotify app) and try again there.
 async fn perform_with_device(
     api: &Api,
     action: &Action,
     events: &UnboundedSender<Event>,
+    route: &Route,
 ) -> Result<(), ApiError> {
+    if let Action::ToApp = action {
+        let _ = events.send(Event::Notice("Moving playback to the Spotify app…".into()));
+        let devices = api.devices().await?;
+        let id = find_or_open_app(api, events, devices, &route.speaker_name).await?;
+        return api.transfer(&id, true).await;
+    }
     match action.perform(api, None).await {
         Err(ApiError::NoActiveDevice) if action.starts_playback() => {
-            let device = find_or_open_device(api, events).await?;
+            let device = find_or_open_device(api, events, route).await?;
             action.perform(api, Some(&device)).await
         }
         other => other,
     }
 }
 
-/// The id of a device to play on. Opens the Spotify app when there is none.
+/// The id of a device to play on: Ember's speaker when it can play, then
+/// another device, then the Spotify app, opened if necessary.
 async fn find_or_open_device(
     api: &Api,
     events: &UnboundedSender<Event>,
+    route: &Route,
 ) -> Result<String, ApiError> {
-    if let Some(id) = pick_device(&api.devices().await?).and_then(|d| d.id.clone()) {
+    let mut speaker = route.speaker.clone();
+    if *speaker.borrow() == SpeakerState::Starting {
+        let _ = events.send(Event::Notice("Starting Ember's player…".into()));
+        let _ = tokio::time::timeout(
+            SPEAKER_WAIT,
+            speaker.wait_for(|s| *s != SpeakerState::Starting),
+        )
+        .await;
+    }
+    let ready = *speaker.borrow() == SpeakerState::Ready;
+
+    let mut devices = api.devices().await?;
+    if ready {
+        // Spotify can take a moment to list a device that just registered.
+        let deadline = Instant::now() + SPEAKER_LISTING_WAIT;
+        loop {
+            if let Some(id) = speaker_id(&devices, &route.speaker_name) {
+                return Ok(id);
+            }
+            if Instant::now() >= deadline {
+                log::info!("Ember's speaker isn't listed; using another device");
+                break;
+            }
+            sleep(Duration::from_millis(500)).await;
+            devices = api.devices().await?;
+        }
+    }
+    find_or_open_app(api, events, devices, &route.speaker_name).await
+}
+
+/// A device other than Ember's speaker, opening the Spotify app when there
+/// is none.
+async fn find_or_open_app(
+    api: &Api,
+    events: &UnboundedSender<Event>,
+    devices: Vec<Device>,
+    speaker_name: &str,
+) -> Result<String, ApiError> {
+    let others = |devices: Vec<Device>| -> Vec<Device> {
+        devices
+            .into_iter()
+            .filter(|d| d.name != speaker_name)
+            .collect()
+    };
+    if let Some(id) = pick_device(&others(devices)).and_then(|d| d.id.clone()) {
         return Ok(id);
     }
 
     log::info!("no Spotify device available; opening the Spotify app");
     let _ = events.send(Event::Notice("Opening Spotify…".into()));
-    let opened = tokio::task::spawn_blocking(|| open::that_detached("spotify:"))
+    let opened = tokio::task::spawn_blocking(open_spotify_app)
         .await
-        .map(|r| r.is_ok())
         .unwrap_or(false);
     if !opened {
         return Err(ApiError::NoDevice);
@@ -1133,12 +1396,39 @@ async fn find_or_open_device(
     let deadline = Instant::now() + DEVICE_WAIT;
     while Instant::now() < deadline {
         sleep(Duration::from_secs(1)).await;
-        if let Some(id) = pick_device(&api.devices().await?).and_then(|d| d.id.clone()) {
+        let devices = others(api.devices().await?);
+        if let Some(id) = pick_device(&devices).and_then(|d| d.id.clone()) {
             let _ = events.send(Event::Notice("Playing through the Spotify app.".into()));
             return Ok(id);
         }
     }
     Err(ApiError::NoDevice)
+}
+
+/// Start the Spotify app. On macOS it starts hidden in the background, so
+/// it doesn't take over the screen.
+fn open_spotify_app() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let hidden = std::process::Command::new("open")
+            .args(["-g", "-j", "-a", "Spotify"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if hidden {
+            return true;
+        }
+    }
+    open::that_detached("spotify:").is_ok()
+}
+
+/// Ember's own speaker in Spotify's device list.
+fn speaker_id(devices: &[Device], name: &str) -> Option<String> {
+    devices
+        .iter()
+        .find(|d| d.name == name && !d.is_restricted)
+        .and_then(|d| d.id.clone())
 }
 
 /// Connection errors that retrying won't fix, with what to do instead.
@@ -1260,6 +1550,111 @@ mod tests {
         assert_eq!(t.due(t0 + THROTTLE), None);
         // After a quiet spell, the next change is immediate again.
         assert_eq!(t.offer(4, t0 + THROTTLE * 3), Some(4));
+    }
+
+    /// A Web API that lists these devices and accepts everything else.
+    async fn devices_api(devices: serde_json::Value) -> Api {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let body = serde_json::json!({ "devices": devices }).to_string();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        let tokens = TokenSet {
+            client_id: DEFAULT_CLIENT_ID.into(),
+            access_token: "token".into(),
+            refresh_token: "refresh".into(),
+            expires_at: now_secs() + 3600,
+        };
+        Api::new(
+            reqwest::Client::new(),
+            Endpoints {
+                api_base: base.clone(),
+                token_url: format!("{base}/api/token"),
+            },
+            tokens,
+            None,
+        )
+    }
+
+    fn device(id: &str, name: &str, kind: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "name": name, "type": kind, "is_active": false,
+                           "is_restricted": false})
+    }
+
+    fn route(state: SpeakerState) -> (watch::Sender<SpeakerState>, Route) {
+        let (tx, rx) = watch::channel(state);
+        let route = Route {
+            speaker: rx,
+            speaker_name: "Ember".into(),
+        };
+        (tx, route)
+    }
+
+    #[tokio::test]
+    async fn ember_plays_itself_when_its_speaker_is_ready() {
+        let api = devices_api(serde_json::json!([
+            device("phone", "Phone", "Smartphone"),
+            device("app", "MacBook", "Computer"),
+            device("ember", "Ember", "Computer"),
+        ]))
+        .await;
+        let (events, _rx) = mpsc::unbounded_channel();
+        let (_keep, ready) = route(SpeakerState::Ready);
+        assert_eq!(
+            find_or_open_device(&api, &events, &ready).await.unwrap(),
+            "ember"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_app_plays_when_ember_cannot() {
+        let api = devices_api(serde_json::json!([
+            device("ember", "Ember", "Computer"),
+            device("phone", "Phone", "Smartphone"),
+            device("app", "MacBook", "Computer"),
+        ]))
+        .await;
+        let (events, _rx) = mpsc::unbounded_channel();
+        let (_keep, refused) = route(SpeakerState::Unusable);
+        assert_eq!(
+            find_or_open_device(&api, &events, &refused).await.unwrap(),
+            "app"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_play_waits_for_the_speaker_to_start() {
+        let api = devices_api(serde_json::json!([
+            device("app", "MacBook", "Computer"),
+            device("ember", "Ember", "Computer"),
+        ]))
+        .await;
+        let (events, _rx) = mpsc::unbounded_channel();
+        let (state, starting) = route(SpeakerState::Starting);
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(100)).await;
+            state.send_replace(SpeakerState::Ready);
+            // Keep the sender alive while the request waits.
+            sleep(Duration::from_secs(2)).await;
+        });
+        assert_eq!(
+            find_or_open_device(&api, &events, &starting).await.unwrap(),
+            "ember"
+        );
     }
 
     #[test]
