@@ -1,6 +1,6 @@
 [package]
 name = "ember"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, beautiful Spotify client for your terminal"
@@ -64,6 +64,7 @@ directories = "6"
 thiserror = "2"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime", "auto-color"] }
+tui-big-text = "0.8"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

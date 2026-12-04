@@ -23,6 +23,8 @@ const FADE: Duration = Duration::from_millis(1600);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub accent: Rgb,
+    /// The album's second tone, for gradients and secondary marks.
+    pub secondary: Rgb,
     /// Painted behind everything, unless the terminal background is kept.
     pub bg: Option<Rgb>,
     /// Background of pop-ups.
@@ -49,6 +51,7 @@ impl Theme {
     pub fn on(accent: Rgb, bg: Rgb) -> Self {
         Self {
             accent,
+            secondary: default_secondary(accent),
             bg: Some(bg),
             surface: BASE_BG.mix(accent, 0.13),
             text: TEXT,
@@ -83,6 +86,13 @@ impl Theme {
     pub fn surface_style(&self) -> Style {
         Style::new().bg(self.surface.into()).fg(self.text.into())
     }
+}
+
+/// A second tone when the art gives none: a soft grey version of the
+/// accent.
+pub fn default_secondary(accent: Rgb) -> Rgb {
+    let (h, s, _) = accent.to_hsl();
+    Rgb::from_hsl(h, s * 0.35, 0.62)
 }
 
 /// The background for an accent colour.

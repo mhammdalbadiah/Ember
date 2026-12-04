@@ -1,9 +1,11 @@
-//! Pick an accent colour from album art with k-means clustering.
+//! Pick a palette from album art with k-means clustering.
 //!
-//! The art is shrunk to a few hundred pixels, clustered into a handful of
-//! colours, and the most vivid colour that covers a fair part of the cover
-//! wins. Grey or nearly monochrome covers return `None`, so the default
-//! accent is kept.
+//! The art is shrunk to a few hundred pixels and clustered into a handful
+//! of colours. The most vivid colour that covers a fair part of the cover
+//! becomes the accent, and a second colour from elsewhere in the art (or a
+//! soft grey tone of the accent) goes with it. Grey and black-and-white
+//! covers get a silver accent and a grey second colour, so the player
+//! matches them instead of forcing a bright colour on them.
 
 use image::{DynamicImage, imageops::FilterType};
 
@@ -17,8 +19,19 @@ const MIN_SHARE: f32 = 0.04;
 /// Below this saturation a cover counts as grey.
 const MIN_SATURATION: f32 = 0.18;
 
-/// The accent colour for a cover, already adjusted to be readable.
-pub fn accent(image: &DynamicImage) -> Option<Rgb> {
+/// A cover's colours, already adjusted to read on Ember's dark background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// Buttons, the progress bar, the line being sung.
+    pub accent: Rgb,
+    /// A second tone: gradients, secondary marks.
+    pub secondary: Rgb,
+    /// Whether the cover is grey or black and white.
+    pub neutral: bool,
+}
+
+/// The palette for a cover.
+pub fn palette(image: &DynamicImage) -> Palette {
     let small = image
         .resize_exact(SAMPLE_SIZE, SAMPLE_SIZE, FilterType::Triangle)
         .to_rgb8();
@@ -26,27 +39,85 @@ pub fn accent(image: &DynamicImage) -> Option<Rgb> {
         .pixels()
         .map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])])
         .collect();
-    dominant_vivid(&pixels).map(Rgb::readable_accent)
+    from_pixels(&pixels)
 }
 
-/// The most vivid sizeable cluster centre in `pixels`.
-fn dominant_vivid(pixels: &[[f32; 3]]) -> Option<Rgb> {
+/// The accent colour for a cover (see [`palette`]).
+#[cfg(test)]
+pub fn accent(image: &DynamicImage) -> Option<Rgb> {
+    let p = palette(image);
+    (!p.neutral).then_some(p.accent)
+}
+
+fn from_pixels(pixels: &[[f32; 3]]) -> Palette {
     let clusters = kmeans(pixels, CLUSTERS, ITERATIONS);
     let total = pixels.len().max(1) as f32;
-    clusters
+    // Sizeable clusters with their colour, saturation and share.
+    let sizeable: Vec<(Rgb, f32, f32)> = clusters
         .into_iter()
         .filter(|(_, count)| *count as f32 / total >= MIN_SHARE)
         .map(|(centre, count)| {
             let rgb = to_rgb(centre);
-            let (_, s, l) = rgb.to_hsl();
+            (rgb, rgb.to_hsl().1, count as f32 / total)
+        })
+        .collect();
+    let vivid = sizeable
+        .iter()
+        .filter(|(_, s, _)| *s >= MIN_SATURATION)
+        .map(|&(rgb, s, share)| {
+            let (_, _, l) = rgb.to_hsl();
             // Vivid, mid-bright colours that cover more of the art score higher.
             let brightness = 1.0 - (l - 0.5).abs() * 2.0;
-            let score = s * (0.3 + brightness) * (count as f32 / total).sqrt();
-            (rgb, s, score)
+            (rgb, s * (0.3 + brightness) * share.sqrt())
         })
-        .filter(|(_, s, _)| *s >= MIN_SATURATION)
-        .max_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(rgb, _, _)| rgb)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(rgb, _)| rgb);
+
+    let Some(main) = vivid else {
+        // Grey art: silver and slate, keeping a breath of any tint it has.
+        let light = sizeable
+            .iter()
+            .max_by(|a, b| a.0.luminance().total_cmp(&b.0.luminance()))
+            .map_or(Rgb(200, 200, 200), |c| c.0);
+        let (h, s, _) = light.to_hsl();
+        let s = s.min(0.10);
+        return Palette {
+            accent: Rgb::from_hsl(h, s, 0.80),
+            secondary: Rgb::from_hsl(h, s, 0.56),
+            neutral: true,
+        };
+    };
+    let accent = main.readable_accent();
+    let (main_hue, _, _) = main.to_hsl();
+    // The second tone: the sizeable colour furthest round the colour wheel
+    // from the accent, if it has some colour of its own; muted ones stay
+    // muted. Otherwise a soft grey version of the accent.
+    let secondary = sizeable
+        .iter()
+        .filter(|(rgb, s, _)| *s >= 0.10 && *rgb != main)
+        .map(|&(rgb, _, share)| {
+            let (h, _, _) = rgb.to_hsl();
+            let turn = (h - main_hue).abs();
+            let apart = turn.min(1.0 - turn) * 2.0;
+            (rgb, apart * share.sqrt())
+        })
+        .filter(|(_, score)| *score > 0.06)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or_else(
+            || {
+                let (h, s, _) = accent.to_hsl();
+                Rgb::from_hsl(h, s * 0.35, 0.62)
+            },
+            |(rgb, _)| {
+                let (h, s, _) = rgb.to_hsl();
+                Rgb::from_hsl(h, s.clamp(0.12, 0.75), 0.62)
+            },
+        );
+    Palette {
+        accent,
+        secondary,
+        neutral: false,
+    }
 }
 
 /// Lloyd's algorithm with deterministic seeds (luminance quantiles), so the
@@ -137,12 +208,33 @@ mod tests {
     }
 
     #[test]
-    fn grey_cover_has_no_accent() {
+    fn grey_cover_gets_silver_and_slate() {
         let img = cover(|x, _| {
             let v = (x * 4) as u8;
             [v, v, v]
         });
         assert_eq!(accent(&img), None);
+        let p = palette(&img);
+        assert!(p.neutral);
+        assert!(p.accent.to_hsl().1 <= 0.1, "{:?}", p.accent);
+        assert!(p.accent.luminance() > p.secondary.luminance());
+    }
+
+    #[test]
+    fn two_colour_cover_gives_both() {
+        // Red and blue halves.
+        let img = cover(|x, _| if x < 32 { [210, 40, 40] } else { [40, 60, 200] });
+        let p = palette(&img);
+        assert!(!p.neutral);
+        let (a, _, _) = p.accent.to_hsl();
+        let (b, _, _) = p.secondary.to_hsl();
+        let turn = (a - b).abs();
+        assert!(
+            turn.min(1.0 - turn) > 0.25,
+            "{:?} {:?}",
+            p.accent,
+            p.secondary
+        );
     }
 
     #[test]
