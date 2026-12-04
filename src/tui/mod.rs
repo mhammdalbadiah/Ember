@@ -313,9 +313,17 @@ fn make_picker(mode: ImageMode) -> Option<Picker> {
         ImageMode::Iterm2 => Some(ProtocolType::Iterm2),
         ImageMode::Auto => {
             let in_tmux = std::env::var_os("TMUX").is_some();
-            (!in_tmux)
+            let known = (!in_tmux)
                 .then(|| known_protocol(|k| std::env::var(k).ok()))
-                .flatten()
+                .flatten();
+            // Windows consoles don't reliably pass the terminal's answer
+            // back, and the unanswered query would swallow a key press.
+            // Windows Terminal draws crisp half blocks; `--images sixel`
+            // gives real pixels on Windows Terminal 1.22 and newer.
+            if known.is_none() && cfg!(windows) {
+                return Some(Picker::halfblocks());
+            }
+            known
         }
     };
     let picker = match wanted {
@@ -380,7 +388,7 @@ fn speaks_kitty_graphics(var: &impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// Copy to the clipboard: with the system tool when there is one (pbcopy,
-/// wl-copy, xclip), and always with the OSC 52 escape sequence, which also
+/// wl-copy, xclip, clip on Windows), and always with the OSC 52 escape sequence, which also
 /// works over SSH.
 fn copy_to_clipboard(text: &str) {
     use base64::Engine as _;
@@ -390,6 +398,8 @@ fn copy_to_clipboard(text: &str) {
             ("pbcopy", &[]),
             ("wl-copy", &[]),
             ("xclip", &["-selection", "clipboard"]),
+            #[cfg(windows)]
+            ("clip.exe", &[]),
         ];
         for (tool, args) in tools {
             let child = std::process::Command::new(tool)

@@ -1572,9 +1572,13 @@ async fn find_or_open_app(
     Err(ApiError::NoDevice)
 }
 
-/// Start the Spotify app. On macOS it starts hidden in the background, so
-/// it doesn't take over the screen.
+/// Start the Spotify app. On macOS it starts hidden in the background and
+/// on Windows minimized, so it doesn't take over the screen.
 fn open_spotify_app() -> bool {
+    #[cfg(windows)]
+    if open_spotify_minimized() {
+        return true;
+    }
     #[cfg(target_os = "macos")]
     {
         let hidden = std::process::Command::new("open")
@@ -1588,6 +1592,42 @@ fn open_spotify_app() -> bool {
         }
     }
     open::that_detached("spotify:").is_ok()
+}
+
+/// Windows: start `Spotify.exe --minimized` (the flag Spotify's own
+/// start-up entry uses), from the classic installer's folder or the
+/// Microsoft Store app's command alias. The app is detached from Ember's
+/// console, so it keeps playing after Ember quits.
+#[cfg(windows)]
+fn open_spotify_minimized() -> bool {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let candidates = [
+        std::env::var_os("APPDATA")
+            .map(|d| std::path::PathBuf::from(d).join(r"Spotify\Spotify.exe")),
+        std::env::var_os("LOCALAPPDATA")
+            .map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\Spotify.exe")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .filter(|p| p.exists())
+        .any(|exe| {
+            let started = std::process::Command::new(&exe)
+                .arg("--minimized")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+                .spawn()
+                .is_ok();
+            if started {
+                log::info!("started {} --minimized", exe.display());
+            }
+            started
+        })
 }
 
 /// Ember's own speaker in Spotify's device list.
