@@ -97,7 +97,8 @@ impl Rgb {
     /// Keep the hue but make the colour vivid and readable on a dark background.
     pub fn readable_accent(self) -> Rgb {
         let (h, s, l) = self.to_hsl();
-        let s = s.clamp(0.45, 0.9);
+        // Muted art keeps a muted accent; only the dullest get a lift.
+        let s = s.clamp(0.28, 0.9);
         let mut l = l.clamp(0.55, 0.7);
         // Blues and purples look dark at the same lightness; lift them.
         while Rgb::from_hsl(h, s, l).luminance() < 0.2 && l < 0.82 {

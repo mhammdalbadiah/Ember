@@ -29,6 +29,8 @@ use crate::engine::TrackInfo;
 pub struct Cover {
     pub image: DynamicImage,
     pub accent: Option<Rgb>,
+    /// The cover's second tone (a grey for black-and-white art).
+    pub secondary: Rgb,
     /// For the Glass theme.
     pub backdrop: art::Backdrop,
 }
@@ -400,11 +402,12 @@ fn decode(bytes: &[u8]) -> Option<Arc<Cover>> {
     let image = image::load_from_memory(bytes)
         .inspect_err(|e| log::debug!("cover decoding failed: {e}"))
         .ok()?;
-    let accent = palette::accent(&image);
+    let palette = palette::palette(&image);
     let backdrop = art::Backdrop::new(&image);
     Some(Arc::new(Cover {
         image,
-        accent,
+        accent: Some(palette.accent),
+        secondary: palette.secondary,
         backdrop,
     }))
 }
