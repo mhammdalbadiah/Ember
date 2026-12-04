@@ -8,6 +8,7 @@
    (phone, speaker). Ember opens the desktop app for you when you press Play.
    - macOS: <https://www.spotify.com/download/>
    - Fedora: `flatpak install flathub com.spotify.Client`
+   - Windows: `winget install --id Spotify.Spotify` (in a normal, not admin, PowerShell)
 3. **Your own client ID** (below). Without one, Ember uses a client ID shared
    with many other apps, which Spotify rate-limits so heavily that sign-in
    often fails with "slow down". Ember's first screen walks you through it.
@@ -22,7 +23,7 @@ client secret in the app.
 
 Ember saves the resulting tokens in `token.json` in its data folder
 (`~/.local/share/ember` on Linux, `~/Library/Application Support/app.Ember.Ember`
-on macOS), readable only by you, and refreshes them automatically.
+on macOS, `%LOCALAPPDATA%\Ember\Ember\data` on Windows), readable only by you, and refreshes them automatically.
 **Sign out** deletes them.
 
 ## Create your own client ID (2 minutes)
