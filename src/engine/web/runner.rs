@@ -1491,7 +1491,7 @@ async fn find_or_open_device(
                 log::info!("Ember's speaker isn't listed; using another device");
                 break;
             }
-            sleep(Duration::from_millis(500)).await;
+            sleep(Duration::from_secs(1)).await;
             devices = api.devices().await?;
         }
     }
@@ -1528,9 +1528,13 @@ async fn find_or_open_app(
         return Err(ApiError::NoDevice);
     }
 
+    // The app takes a few seconds to start: look after 1, 3, 6, 10 and 15 s
+    // rather than every second, to go easy on the rate limit.
     let deadline = Instant::now() + DEVICE_WAIT;
+    let mut pause = Duration::from_secs(1);
     while Instant::now() < deadline {
-        sleep(Duration::from_secs(1)).await;
+        sleep(pause).await;
+        pause += Duration::from_secs(1);
         let devices = others(api.devices().await?);
         if let Some(id) = pick_device(&devices).and_then(|d| d.id.clone()) {
             let _ = events.send(Event::Notice("Playing through the Spotify app.".into()));
