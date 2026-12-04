@@ -203,8 +203,10 @@ mod tests {
         mixer.push(std::iter::repeat_n(0.5f32, 48_000 * 2));
         let bytes = rx.try_recv().unwrap();
         let samples: Vec<i16> = bytes
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
             .collect();
         assert!((samples.len() as i64 - i64::from(RATE)).abs() <= 2);
         assert!(samples[10..].iter().all(|s| (*s - 16383).abs() <= 1));
