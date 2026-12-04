@@ -27,6 +27,8 @@ pub enum SpeakerEvent {
     Unusable(Unusable),
     /// The connection dropped. Worth starting again later.
     Lost,
+    /// Ember's player needs a sign-in of its own (see [`Speaker::start`]).
+    NeedsSignIn,
 }
 
 /// Why Ember can't play music itself.
@@ -90,17 +92,26 @@ impl Speaker {
     /// Start signing in and checking keys in the background. Progress
     /// arrives through `emit`. `hint` is a track URI worth checking first
     /// (what the user last played). `None` when built without librespot.
+    ///
+    /// Spotify lets a player like this one sign in only with a token made
+    /// for librespot's own client ID ([`crate::config::DEFAULT_CLIENT_ID`]).
+    /// Once signed in, it is remembered (`credentials.json`), so this is
+    /// needed only once. The sign-in comes from, in order: what was
+    /// remembered, `login` (a token from a sign-in made for the player), or
+    /// Ember's own sign-in when that uses librespot's client ID. With none of
+    /// these, the speaker reports [`SpeakerEvent::NeedsSignIn`].
     #[allow(unused_variables)]
     pub fn start(
         config: &AppConfig,
         api: Api,
+        login: Option<String>,
         hint: Option<String>,
         emit: impl Fn(SpeakerEvent) + Send + Sync + 'static,
     ) -> Option<Self> {
         #[cfg(feature = "librespot-backend")]
         {
             Some(Self {
-                inner: imp::Handle::start(config.clone(), api, hint, emit),
+                inner: imp::Handle::start(config.clone(), api, login, hint, emit),
             })
         }
         #[cfg(not(feature = "librespot-backend"))]
@@ -134,8 +145,8 @@ mod imp {
     use std::{sync::Arc, time::Duration};
 
     use librespot_core::{
-        Error, SpotifyUri, authentication::Credentials, config::SessionConfig, error::ErrorKind,
-        session::Session,
+        Error, SpotifyUri, authentication::Credentials, cache::Cache, config::SessionConfig,
+        error::ErrorKind, session::Session,
     };
     use librespot_metadata::{Metadata, Track, audio::AudioFiles};
     use librespot_playback::player::PlayerEvent;
@@ -149,7 +160,7 @@ mod imp {
     use crate::{
         config::AppConfig,
         engine::{
-            librespot::{ConnectFailure, connection::Connection},
+            librespot::{ConnectFailure, connection::Connection, open_cache},
             web::api::Api,
         },
     };
@@ -182,11 +193,12 @@ mod imp {
         pub fn start(
             config: AppConfig,
             api: Api,
+            login: Option<String>,
             hint: Option<String>,
             emit: impl Fn(SpeakerEvent) + Send + Sync + 'static,
         ) -> Self {
             let (control, control_rx) = mpsc::unbounded_channel();
-            let task = tokio::spawn(run(config, api, hint, Arc::new(emit), control_rx));
+            let task = tokio::spawn(run(config, api, login, hint, Arc::new(emit), control_rx));
             Self { control, task }
         }
 
@@ -214,33 +226,63 @@ mod imp {
     async fn run(
         config: AppConfig,
         api: Api,
+        login: Option<String>,
         hint: Option<String>,
         emit: Arc<dyn Fn(SpeakerEvent) + Send + Sync>,
         mut control: UnboundedReceiver<Control>,
     ) {
-        let token = match api.access_token().await {
-            Ok(token) => token,
-            Err(e) => {
-                log::info!("speaker: no access token: {e}");
-                emit(SpeakerEvent::Lost);
-                return;
+        let cache = open_cache(&config);
+        let remembered = cache.as_ref().and_then(Cache::credentials);
+        let from_memory = remembered.is_some();
+        let credentials = if let Some(credentials) = remembered {
+            credentials
+        } else if let Some(token) = login {
+            Credentials::with_access_token(token)
+        } else if !config.uses_custom_client_id() {
+            match api.access_token().await {
+                Ok(token) => Credentials::with_access_token(token),
+                Err(e) => {
+                    log::info!("speaker: no access token: {e}");
+                    emit(SpeakerEvent::Lost);
+                    return;
+                }
             }
+        } else {
+            // A token for the user's own client ID gets the device in, but
+            // librespot's next step (login5) then fails: BAD_REQUEST with
+            // that client ID, INVALID_CREDENTIALS with librespot's.
+            log::info!("speaker: needs its own sign-in");
+            emit(SpeakerEvent::NeedsSignIn);
+            return;
         };
 
-        log::info!("speaker: connecting");
-        // The access token comes from Ember's sign-in (often the user's own
-        // client ID); Spotify accepts it once to log the device in. After
-        // that librespot fetches its own tokens with the stored credentials,
-        // and Spotify only takes those with librespot's client ID: with any
-        // other it answers "Login request was denied: BAD_REQUEST".
+        log::info!(
+            "speaker: connecting ({})",
+            if from_memory {
+                "remembered sign-in"
+            } else {
+                "new sign-in"
+            }
+        );
         let mut config = config;
         config.client_id = SessionConfig::default().client_id;
-        let credentials = Credentials::with_access_token(token);
-        let mut conn = match Connection::open(&config, None, credentials).await {
+        let mut conn = match Connection::open(&config, cache.clone(), credentials).await {
             Ok(conn) => conn,
             Err(failure) => {
                 log::warn!("speaker: couldn't connect: {failure:?}");
+                let denied = match &failure {
+                    ConnectFailure::CredentialsRejected => true,
+                    ConnectFailure::Other(detail) => is_login_denied(detail),
+                    _ => false,
+                };
+                if denied && from_memory {
+                    // Revoked or expired: forget it and ask again.
+                    let _ = std::fs::remove_file(config.paths.credentials_file());
+                    emit(SpeakerEvent::NeedsSignIn);
+                    return;
+                }
                 emit(match failure {
+                    _ if denied => SpeakerEvent::Unusable(Unusable::SignInRefused),
                     ConnectFailure::Offline => SpeakerEvent::Lost,
                     ConnectFailure::CredentialsRejected => {
                         SpeakerEvent::Unusable(Unusable::SignInRefused)
@@ -250,9 +292,6 @@ mod imp {
                     }
                     ConnectFailure::NoAudioDevice => {
                         SpeakerEvent::Unusable(Unusable::NoAudioDevice)
-                    }
-                    ConnectFailure::Other(detail) if is_login_denied(&detail) => {
-                        SpeakerEvent::Unusable(Unusable::SignInRefused)
                     }
                     ConnectFailure::Other(detail) => {
                         SpeakerEvent::Unusable(Unusable::Other(detail))

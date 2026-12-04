@@ -54,6 +54,8 @@ const SKIP_POLL: Duration = Duration::from_millis(200);
 const SKIP_WAIT: Duration = Duration::from_secs(4);
 /// How long to wait for the Spotify app to appear after opening it.
 const DEVICE_WAIT: Duration = Duration::from_secs(20);
+const NEEDS_SIGN_IN: &str = "Press E to let Ember play music itself, without the Spotify app. \
+     It takes one more Spotify sign-in in your browser, only once.";
 /// How long a play request waits for Ember's speaker to finish starting.
 const SPEAKER_WAIT: Duration = Duration::from_secs(10);
 /// How long Spotify may take to list Ember's speaker once it is ready.
@@ -74,6 +76,8 @@ pub enum SpeakerState {
     Ready,
     /// Spotify won't let Ember play here; the Spotify app plays instead.
     Unusable,
+    /// Waiting for the user to sign Ember's player in (key E).
+    NeedsSignIn,
 }
 
 /// Which device a play request may use when nothing is playing.
@@ -150,6 +154,17 @@ enum Internal {
     ActionDone {
         session: u64,
         result: Result<(), ApiError>,
+    },
+    /// The browser sign-in for Ember's player has a URL.
+    PlayerSignInUrl {
+        attempt: u64,
+        url: String,
+        opened: bool,
+    },
+    /// The browser sign-in for Ember's player finished.
+    PlayerSignInDone {
+        attempt: u64,
+        result: Result<String, AuthError>,
     },
     /// News from Ember's speaker, tagged with the start it belongs to.
     Speaker {
@@ -246,6 +261,9 @@ pub struct Engine {
     speaker_restarts: u32,
     /// The speaker's id in Spotify's device list, once seen there.
     speaker_device: Option<String>,
+    /// The browser sign-in for the speaker, while it runs.
+    player_sign_in: Option<JoinHandle<()>>,
+    player_sign_in_attempt: u64,
 }
 
 /// Leading- and trailing-edge throttle for requests that repeat quickly.
@@ -352,6 +370,8 @@ impl Engine {
             speaker_restart_at: None,
             speaker_restarts: 0,
             speaker_device: None,
+            player_sign_in: None,
+            player_sign_in_attempt: 0,
         }
     }
 
@@ -413,6 +433,8 @@ impl Engine {
             }
             Command::SignOut => {
                 token::delete(&self.config.paths.token_file()).await;
+                // Ember's player's own sign-in too.
+                let _ = tokio::fs::remove_file(self.config.paths.credentials_file()).await;
                 self.disconnect(None);
             }
             Command::Retry => {
@@ -423,6 +445,7 @@ impl Engine {
                 }
             }
             Command::SetClientId(id) => self.set_client_id(id).await,
+            Command::SignInPlayer => self.start_player_sign_in(),
             Command::Shutdown => unreachable!("handled in run"),
             _ if self.api.is_none() => {}
             Command::PlayPause => {
@@ -778,6 +801,7 @@ impl Engine {
         self.poll_in_flight = false;
         self.devices_in_flight = false;
         self.skip = None;
+        abort(&mut self.player_sign_in);
         self.stop_speaker();
         self.reset_playback();
         self.emit_state(ConnectionState::SignedOut { message });
@@ -871,6 +895,32 @@ impl Engine {
                 Ok(()) => self.poll_soon(CONFIRM_DELAY),
                 Err(e) => self.on_action_failed(e).await,
             },
+            Internal::PlayerSignInUrl {
+                attempt,
+                url,
+                opened,
+            } if attempt == self.player_sign_in_attempt => {
+                if opened {
+                    self.notice("Finish signing in to Spotify in your browser.");
+                } else {
+                    self.notice(&format!("Open this link to sign in Ember's player: {url}"));
+                }
+            }
+            Internal::PlayerSignInDone { attempt, result }
+                if attempt == self.player_sign_in_attempt =>
+            {
+                self.player_sign_in = None;
+                match result {
+                    Ok(token) => {
+                        self.notice("Signed in. Starting Ember's player…");
+                        self.restart_speaker(Some(token));
+                    }
+                    Err(e) => {
+                        log::warn!("player sign-in failed: {e}");
+                        self.notice(&e.user_message());
+                    }
+                }
+            }
             Internal::Speaker { generation, event } if generation == self.speaker_generation => {
                 self.on_speaker(event);
             }
@@ -1193,6 +1243,23 @@ impl Engine {
     // ---- Ember's own speaker ---------------------------------------------
 
     fn start_speaker(&mut self) {
+        self.start_speaker_with(None);
+    }
+
+    /// Stop the speaker if it runs, and start it again with a new sign-in.
+    fn restart_speaker(&mut self, login: Option<String>) {
+        self.speaker_generation += 1;
+        if let Some(speaker) = self.speaker.take() {
+            tokio::spawn(speaker.close());
+        }
+        self.speaker_device = None;
+        self.speaker_restart_at = None;
+        self.speaker_restarts = 0;
+        self.set_speaker_state(SpeakerState::Off);
+        self.start_speaker_with(login);
+    }
+
+    fn start_speaker_with(&mut self, login: Option<String>) {
         if !self.config.speaker || self.speaker.is_some() {
             return;
         }
@@ -1206,6 +1273,7 @@ impl Engine {
         self.speaker = Speaker::start(
             &self.config,
             api,
+            login,
             self.snapshot.track_uri.clone(),
             move |event| {
                 let _ = tx.send(Internal::Speaker { generation, event });
@@ -1257,6 +1325,12 @@ impl Engine {
                     self.perform(Action::ToApp);
                 }
             }
+            SpeakerEvent::NeedsSignIn => {
+                self.speaker = None;
+                self.speaker_device = None;
+                self.set_speaker_state(SpeakerState::NeedsSignIn);
+                self.notice(NEEDS_SIGN_IN);
+            }
             SpeakerEvent::Lost => {
                 // The task has ended already.
                 self.speaker = None;
@@ -1280,6 +1354,51 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Sign Ember's player in with librespot's client ID, in the browser.
+    fn start_player_sign_in(&mut self) {
+        if !self.config.speaker || !Speaker::AVAILABLE {
+            self.notice("Ember's own player is off (started with --app or EMBER_SPEAKER=off).");
+            return;
+        }
+        if self.api.is_none() {
+            return;
+        }
+        self.player_sign_in_attempt += 1;
+        let attempt = self.player_sign_in_attempt;
+        abort(&mut self.player_sign_in);
+        let settings = OAuthSettings {
+            client_id: DEFAULT_CLIENT_ID.to_owned(),
+            redirect_port: self.config.redirect_port,
+        };
+        let http = self.http.clone();
+        let tx = self.internal_tx.clone();
+        self.player_sign_in = Some(tokio::spawn(async move {
+            let pending = match PendingSignIn::start(settings).await {
+                Ok(pending) => pending,
+                Err(e) => {
+                    let _ = tx.send(Internal::PlayerSignInDone {
+                        attempt,
+                        result: Err(e),
+                    });
+                    return;
+                }
+            };
+            let url = pending.url().to_string();
+            let open_url = url.clone();
+            let opened = tokio::task::spawn_blocking(move || open::that_detached(open_url))
+                .await
+                .map(|r| r.is_ok())
+                .unwrap_or(false);
+            let _ = tx.send(Internal::PlayerSignInUrl {
+                attempt,
+                url,
+                opened,
+            });
+            let result = pending.finish(&http).await.map(|grant| grant.access_token);
+            let _ = tx.send(Internal::PlayerSignInDone { attempt, result });
+        }));
     }
 
     fn set_speaker_state(&self, state: SpeakerState) {
@@ -1375,6 +1494,9 @@ async fn find_or_open_device(
             sleep(Duration::from_millis(500)).await;
             devices = api.devices().await?;
         }
+    }
+    if state == SpeakerState::NeedsSignIn {
+        let _ = events.send(Event::Notice(NEEDS_SIGN_IN.into()));
     }
     find_or_open_app(api, events, devices, &route.speaker_name).await
 }
