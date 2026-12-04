@@ -148,9 +148,29 @@ pub enum RepeatArg {
 
 /// Parse the command line and run it.
 pub fn main(mut config: AppConfig) -> ExitCode {
+    // `--help` and `--version` exit here, before touching the log.
     let cli = Cli::parse();
     if cli.app {
         config.speaker = false;
+    }
+    // Logs go to a file only: writing to the terminal would garble the player.
+    let log_file = crate::logging::init(&config.paths.log_dir, cli.command.is_none());
+    log::info!(
+        "Ember {} starting{} (log: {})",
+        env!("CARGO_PKG_VERSION"),
+        cli.command
+            .as_ref()
+            .map_or(String::new(), |c| format!(" for `{c:?}`")),
+        log_file
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "none".into())
+    );
+    if config.uses_custom_client_id() {
+        log::info!("using a custom Spotify client ID");
+    }
+    if !config.speaker {
+        log::info!("Ember's own speaker is off (--app or EMBER_SPEAKER)");
     }
     let Some(command) = cli.command else {
         let options = tui::Options {

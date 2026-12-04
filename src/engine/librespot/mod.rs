@@ -14,4 +14,4 @@ mod runner;
 
 pub(crate) use crate::engine::{Command, ConnectionState, Event, PlaybackUpdate, TrackInfo};
 pub use error::ConnectFailure;
-pub(crate) use runner::Engine;
+pub(crate) use runner::{Engine, open_cache};

@@ -1132,6 +1132,7 @@ impl App {
             KeyCode::Char('f') => self.toggle_like(now),
             KeyCode::Char('z') => self.cycle_sleep(now),
             KeyCode::Char('X') => self.command(Command::SignOut),
+            KeyCode::Char('E') => self.command(Command::SignInPlayer),
             _ => {}
         }
     }
