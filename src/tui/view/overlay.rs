@@ -356,6 +356,7 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("tab", "lyrics / up next"),
         ("t", "theme: Flow, Vinyl, Wave, Glass, Cassette…"),
         ("click", "buttons, ♥, volume; drag the bar to seek"),
+        ("E", "let Ember play music itself"),
         ("X", "sign out"),
         ("q", "quit"),
     ];

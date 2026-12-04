@@ -65,6 +65,9 @@ pub enum Command {
     CheckLiked(String),
     /// Move playback to another Spotify device.
     TransferTo(String),
+    /// Sign Ember's own player in (a browser sign-in with librespot's
+    /// client ID, needed once when Ember uses the user's own client ID).
+    SignInPlayer,
     /// Use a different Spotify client ID for the next sign-in. Empty means
     /// the default.
     SetClientId(String),

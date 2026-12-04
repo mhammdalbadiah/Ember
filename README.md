@@ -53,7 +53,12 @@ and asks Spotify for the keys of a few songs. If Spotify sends them, pressing
 play with nothing else playing plays straight from Ember, and play, pause,
 skip, volume and seek go to it directly, with no network round trip.
 
-If Spotify refuses, Ember says so once and **falls back to the official
+If you use your own client ID (recommended, see below), Ember's player needs
+one extra Spotify sign-in of its own: press `E` in the player, approve in the
+browser, done. Spotify only lets this kind of player sign in through
+librespot's client ID. Ember remembers it, so it's needed only once.
+
+If Spotify refuses the keys, Ember says so once and **falls back to the official
 Spotify app**: it controls the app through the Spotify Web API and opens it
 when needed (hidden in the background on macOS). If Ember's player stops
 working while it plays, playback moves to the app on its own. Ember checks

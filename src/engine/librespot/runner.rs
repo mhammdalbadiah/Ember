@@ -199,6 +199,7 @@ impl Engine {
             Command::PlayLink(link) => self.play_link(&link),
             Command::TransferTo(_)
             | Command::SetClientId(_)
+            | Command::SignInPlayer
             | Command::Seek(_)
             | Command::SetShuffle(_)
             | Command::SetRepeat(_)
@@ -621,7 +622,7 @@ async fn next_activity(conn: &mut Option<Connection>) -> Activity {
     }
 }
 
-fn open_cache(config: &AppConfig) -> Option<Cache> {
+pub(crate) fn open_cache(config: &AppConfig) -> Option<Cache> {
     let paths = &config.paths;
     let data = Some(paths.data_dir.as_path());
     match Cache::new(
