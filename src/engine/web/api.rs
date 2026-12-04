@@ -59,8 +59,8 @@ impl ApiError {
                 .into(),
             Self::PremiumRequired => "Controlling playback needs a Spotify Premium account.".into(),
             Self::RateLimited(after) => format!(
-                "Spotify asked Ember to slow down. Trying again in {} s.",
-                after.as_secs().max(1)
+                "Spotify asked Ember to slow down. Trying again in {}.",
+                wait_text(*after)
             ),
             Self::Restricted(message) => format!("Spotify couldn't do that: {message}"),
             Self::Http { status, .. } => format!("Spotify returned an error (HTTP {status})."),
@@ -96,6 +96,25 @@ impl Default for Endpoints {
         Self {
             api_base: API_BASE.into(),
             token_url: auth::TOKEN_URL.into(),
+        }
+    }
+}
+
+/// Longest rate-limit wait Ember honours (a day).
+const MAX_RATE_LIMIT_WAIT: u64 = 24 * 60 * 60;
+
+/// "45 s", "3 min", "2 h 5 min".
+pub fn wait_text(wait: Duration) -> String {
+    let secs = wait.as_secs().max(1);
+    if secs < 90 {
+        format!("{secs} s")
+    } else if secs < 3600 {
+        format!("{} min", secs.div_ceil(60))
+    } else {
+        let minutes = secs.div_ceil(60);
+        match minutes % 60 {
+            0 => format!("{} h", minutes / 60),
+            m => format!("{} h {m} min", minutes / 60),
         }
     }
 }
@@ -339,7 +358,10 @@ impl Api {
                     .and_then(|v| v.trim().parse::<u64>().ok())
                     .unwrap_or(5);
                 log::warn!("{method} {path}: rate limited, Spotify says wait {secs} s");
-                let wait = Duration::from_secs(secs.clamp(1, 120));
+                // Spotify can ask for long waits (hours) once a client ID has
+                // gone over its quota. Asking earlier only extends them, so
+                // honour the whole wait.
+                let wait = Duration::from_secs(secs.clamp(1, MAX_RATE_LIMIT_WAIT));
                 if let Ok(mut until) = self.inner.cooldown_until.lock() {
                     *until = Some(std::time::Instant::now() + wait);
                 }
@@ -454,6 +476,15 @@ pub fn classify(status: StatusCode, body: &str) -> ApiError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waits_read_naturally() {
+        use super::wait_text;
+        assert_eq!(wait_text(Duration::from_secs(7)), "7 s");
+        assert_eq!(wait_text(Duration::from_secs(120)), "2 min");
+        assert_eq!(wait_text(Duration::from_secs(3600)), "1 h");
+        assert_eq!(wait_text(Duration::from_secs(7500)), "2 h 5 min");
+    }
+
     use super::*;
 
     #[test]

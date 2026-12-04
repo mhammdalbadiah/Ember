@@ -125,8 +125,9 @@ fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Ins
         let _ = message;
         right.push(Span::styled(
             format!(
-                "{} reconnecting (retry in {retry_in_secs}s)",
-                widgets::spinner(now.duration_since(app.started).as_millis())
+                "{} reconnecting (retry in {})",
+                widgets::spinner(now.duration_since(app.started).as_millis()),
+                crate::engine::web::api::wait_text(std::time::Duration::from_secs(*retry_in_secs))
             ),
             theme.fg(theme.warning),
         ));
