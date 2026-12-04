@@ -258,3 +258,64 @@ fn draw_notice(frame: &mut Frame, app: &App, theme: &Theme, body: Rect, now: Ins
     ]);
     frame.render_widget(Paragraph::new(line).block(block), area);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use crate::{
+        engine::{ConnectionState, Event, PlaybackUpdate, TrackInfo},
+        tui::{app::App, look::Look, lyrics::Lyrics},
+    };
+
+    /// Every theme draws at every size, playing and paused, without panicking.
+    #[test]
+    fn every_theme_draws_at_every_size() {
+        for look in Look::ALL {
+            for (w, h) in [
+                (160, 48),
+                (130, 40),
+                (96, 30),
+                (80, 24),
+                (50, 14),
+                (30, 6),
+                (10, 3),
+            ] {
+                let mut app = App::new(false, true, true);
+                let now = Instant::now();
+                app.on_engine(
+                    Event::Connection(ConnectionState::Connected {
+                        username: "me".into(),
+                    }),
+                    now,
+                );
+                app.on_engine(
+                    Event::Playback(PlaybackUpdate::Track(TrackInfo {
+                        uri: "spotify:track:a".into(),
+                        title: "A rather long song title to test fitting".into(),
+                        artists: vec!["Someone".into()],
+                        duration_ms: 200_000,
+                        ..TrackInfo::default()
+                    })),
+                    now,
+                );
+                app.on_engine(Event::Playback(PlaybackUpdate::Playing), now);
+                app.lyrics = Lyrics::Synced(vec![(0, "one".into()), (5_000, "two".into())]);
+                app.look = look;
+                let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                for step in 0..3 {
+                    let at = now + Duration::from_millis(400 * step);
+                    terminal
+                        .draw(|frame| super::draw(frame, &mut app, at))
+                        .unwrap();
+                }
+                app.on_engine(Event::Playback(PlaybackUpdate::Paused), now);
+                terminal
+                    .draw(|frame| super::draw(frame, &mut app, now))
+                    .unwrap();
+            }
+        }
+    }
+}

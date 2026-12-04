@@ -6,13 +6,15 @@
 //! terminal.
 //!
 //! Backends share this Command/Event API:
-//! - [`web`] (default): Ember controls the official Spotify app through the
-//!   Spotify Web API. The Spotify app produces the sound.
+//! - [`web`] (default): Ember drives playback through the Spotify Web API.
+//!   The sound comes from Ember's own [`speaker`] when Spotify allows it for
+//!   the account, otherwise from the official Spotify app.
 //! - `librespot` (feature `librespot-backend`, opt-in with
 //!   `EMBER_BACKEND=librespot`): Ember plays audio itself.
 
 #[cfg(feature = "librespot-backend")]
 pub mod librespot;
+pub mod speaker;
 pub mod volume;
 pub mod web;
 
@@ -311,7 +313,16 @@ async fn run_backend(
         log::info!("using the built-in librespot player");
         return librespot::Engine::new(config, commands, events).run().await;
     }
-    log::info!("controlling the Spotify app through the Web API");
+    log::info!("playing through the Web API");
+    #[cfg(debug_assertions)]
+    let config = {
+        let mut config = config;
+        // A mock Web API's token means nothing to Spotify's servers.
+        if std::env::var_os("EMBER_DEV_API_BASE").is_some() {
+            config.speaker = false;
+        }
+        config
+    };
     let engine = web::Engine::new(config, commands, events);
     // Debug builds can talk to a local mock of the Web API, for UI work
     // without a Spotify account.

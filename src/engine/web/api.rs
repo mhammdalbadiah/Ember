@@ -344,7 +344,7 @@ impl Api {
     }
 
     /// A valid access token, refreshing first if it's about to expire.
-    async fn access_token(&self) -> Result<String, ApiError> {
+    pub(crate) async fn access_token(&self) -> Result<String, ApiError> {
         let tokens = self.inner.tokens.lock().await;
         if !tokens.needs_refresh(now_secs()) {
             return Ok(tokens.access_token.clone());

@@ -1,6 +1,6 @@
 [package]
 name = "ember"
-version = "0.4.1"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, beautiful Spotify client for your terminal"
@@ -12,8 +12,10 @@ name = "ember"
 path = "src/main.rs"
 
 [features]
-default = []
-# Play audio inside Ember with librespot instead of through the Spotify app.
+# Ember's own speaker: plays music without the Spotify app, where Spotify
+# allows it (see src/engine/speaker.rs). Build with --no-default-features to
+# leave it out (then no ALSA headers are needed on Linux).
+default = ["librespot-backend"]
 librespot-backend = [
     "dep:librespot-core",
     "dep:librespot-connect",

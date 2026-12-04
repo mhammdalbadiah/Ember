@@ -76,9 +76,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
                 lines.push(button("enter", "Sign in with Spotify"));
                 lines.push(Line::default());
                 lines.push(subtle(
-                    "Ember controls the Spotify app on this computer or any",
+                    "Ember plays music itself where Spotify allows it, or",
                 ));
-                lines.push(subtle("of your devices. A Premium account is required."));
+                lines.push(subtle(
+                    "through the Spotify app. A Premium account is required.",
+                ));
                 lines.push(Line::default());
             }
             let id = if app.custom_client_id {

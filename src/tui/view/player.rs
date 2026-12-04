@@ -40,6 +40,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
     }
     let look = app.look;
     let glass = look == Look::Glass && theme.bg.is_some();
+    if look == Look::Focus {
+        draw_focus(frame, app, theme, area, now);
+        return;
+    }
 
     // Wave: the bars take the bottom of the screen.
     let area = if look == Look::Wave {
@@ -63,6 +67,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             Look::Vinyl => draw_vinyl_wide(frame, app, theme, area, now),
             Look::Wave => draw_wave_wide(frame, app, theme, area, now),
             Look::Glass => draw_glass_wide(frame, app, theme, area, now, glass),
+            Look::Cassette => draw_cassette_wide(frame, app, theme, area, now),
+            Look::Aurora => draw_glass_wide(frame, app, theme, area, now, false),
+            Look::Focus => {}
         }
     } else {
         // Cover beside the details, panel underneath.
@@ -283,7 +290,52 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
                 }
             }
         }
-        Look::Flow | Look::Vinyl => {}
+        Look::Aurora => {
+            let Some(cover) = &app.cover else { return };
+            // The album's colours: its accent and two from the cover itself,
+            // lifted so they glow.
+            let accent = cover.cover.accent.unwrap_or(theme::DEFAULT_ACCENT);
+            let lift = |c: Rgb| {
+                let (h, s, l) = c.to_hsl();
+                Rgb::from_hsl(h, s.max(0.55), l.clamp(0.45, 0.62))
+            };
+            let palette = [
+                accent,
+                lift(cover.cover.backdrop.at(0.2, 0.3)),
+                lift(cover.cover.backdrop.at(0.8, 0.7)),
+            ];
+            // On the song's clock: it drifts while playing and holds still
+            // when paused.
+            let t = app.playback.position(now) as f32 / 1000.0;
+            let fade = app.change_progress(now);
+            let buf = frame.buffer_mut();
+            for y in area.top()..area.bottom() {
+                let fy = f32::from(y - area.y) / h;
+                for x in area.left()..area.right() {
+                    let fx = f32::from(x - area.x) / w;
+                    let mut c = base;
+                    for (i, colour) in palette.iter().enumerate() {
+                        let glow = art::aurora(fx, fy, t, i) * fade.max(0.35);
+                        c = c.mix(*colour, glow * 0.42);
+                    }
+                    buf[(x, y)].set_bg(c.into());
+                }
+            }
+        }
+        Look::Focus => {
+            // A soft light behind the words.
+            let buf = frame.buffer_mut();
+            for y in area.top()..area.bottom() {
+                let fy = f32::from(y - area.y) / h - 0.45;
+                for x in area.left()..area.right() {
+                    let fx = (f32::from(x - area.x) / w - 0.5) * 1.4;
+                    let d = (fx * fx + fy * fy).sqrt().min(1.0);
+                    let glow = (1.0 - d).powi(2);
+                    buf[(x, y)].set_bg(base.mix(theme.accent, 0.13 * glow).into());
+                }
+            }
+        }
+        Look::Flow | Look::Vinyl | Look::Cassette => {}
     }
 }
 
@@ -422,11 +474,35 @@ fn draw_vinyl(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
     let hidden = app.overlay.is_some() && app.cover_blocks_overlays;
     let position = app.playback.position(now);
     let animated = app.logo_animated;
-    let Some(frames) = app.art(ArtKey {
+    // Make the next song's record ahead of time, so a skip swaps the label
+    // straight away.
+    if let Some(next) = app.neighbours().1.and_then(|t| t.art_url.clone())
+        && next != url
+        && app.has_cover(&next)
+    {
+        let _ = app.art(ArtKey {
+            url: next,
+            size,
+            kind: ArtKind::Vinyl,
+        });
+    }
+    let key = ArtKey {
         url,
         size,
         kind: ArtKind::Vinyl,
-    }) else {
+    };
+    let ready = app.art(key.clone()).is_some();
+    // Until this song's record is ready, the last one keeps turning (with
+    // the old label) instead of the screen dropping back to a flat cover.
+    let shown = if ready {
+        app.last_record = Some(key.clone());
+        Some(key)
+    } else {
+        app.last_record
+            .clone()
+            .filter(|k| k.size == size && app.art_ready(k).is_some())
+    };
+    let Some(frames) = shown.as_ref().and_then(|k| app.art_ready(k)) else {
         return draw_cover(frame, app, theme, area, now);
     };
     if !hidden {
@@ -824,12 +900,21 @@ fn draw_panel(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
     frame.render_widget(Paragraph::new(Line::from(spans)), tabs);
 
     match app.panel {
-        Panel::Lyrics => draw_lyrics(frame, app, theme, body, now),
+        Panel::Lyrics => draw_lyrics(frame, app, theme, body, now, None),
         Panel::Queue => draw_queue(frame, app, theme, body, now),
     }
 }
 
-fn draw_lyrics(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+/// The lyrics in `area`. `gap` is the rows from one line to the next
+/// (`None`: 2 when there's room, else 1).
+fn draw_lyrics(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+    gap: Option<usize>,
+) {
     // Follow the sung line first: the glide below needs to know it.
     if let Lyrics::Synced(text) = &app.lyrics {
         let position = app.playback.position(now).saturating_add(LYRIC_LEAD_MS);
@@ -866,7 +951,7 @@ fn draw_lyrics(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now:
             let t = ease(cursor.progress(now));
             let height = area.height as usize;
             // A blank row between lines when there's room: easier to read.
-            let gap = if height >= 16 { 2 } else { 1 };
+            let gap = gap.unwrap_or(if height >= 16 { 2 } else { 1 });
             let focus_row = (height * 2 / 5 / gap * gap) as f32;
             // The lines glide up into place rather than jumping: the scroll
             // position (in rows) eases from the last line to this one.
@@ -1018,4 +1103,316 @@ pub fn draw_compact(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect,
     if let Some(r) = widgets::row(area, row) {
         draw_progress(frame, app, theme, r, now);
     }
+}
+
+// ---- Focus ---------------------------------------------------------------
+
+/// Focus: the song on one line at the top, big and roomy lyrics in the
+/// middle, the progress bar and buttons along the bottom.
+fn draw_focus(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let Some(track) = app.playback.track.clone() else {
+        return;
+    };
+    let [top, _, middle, bar, _, controls] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    // "▶ Title · Artist  ♥", centred.
+    let glyph = match app.playback.status {
+        PlayStatus::Playing => "▶",
+        PlayStatus::Paused => "❚❚",
+        PlayStatus::Loading => widgets::spinner(now.duration_since(app.started).as_millis()),
+        PlayStatus::Idle => "■",
+    };
+    let room = top.width.saturating_sub(10) as usize;
+    let title = widgets::fit(&track.title, room * 3 / 5);
+    let artist = widgets::fit(&track.artist_line(), room * 2 / 5);
+    let mut parts = vec![
+        (
+            Span::styled(format!("{glyph}  "), theme.fg(theme.accent)),
+            None,
+        ),
+        (
+            Span::styled(title, widgets::bold().fg(theme.text.into())),
+            None,
+        ),
+        (Span::styled("  ·  ", theme.fg(theme.border)), None),
+        (Span::styled(artist, theme.fg(theme.subtle)), None),
+    ];
+    if let Some(liked) = app.liked {
+        parts.push((Span::raw("   "), None));
+        parts.push((
+            Span::styled(
+                if liked { "♥" } else { "♡" },
+                theme.fg(if liked { theme.accent } else { theme.muted }),
+            ),
+            Some(Control::Like),
+        ));
+    }
+    draw_buttons(frame, app, top, parts);
+
+    // The words, with three rows between lines; without synced lyrics the
+    // song's name sits in the middle instead.
+    let lyrics_area = widgets::centered(middle, 90, middle.height);
+    match app.lyrics {
+        Lyrics::Synced(_) | Lyrics::Plain(_) | Lyrics::Loading => {
+            let gap = if middle.height >= 18 { 3 } else { 2 };
+            draw_lyrics(frame, app, theme, lyrics_area, now, Some(gap));
+        }
+        _ => {
+            let rows = [
+                Line::styled(
+                    widgets::spaced(&widgets::fit(&track.title, 40)),
+                    widgets::bold().fg(theme.text.into()),
+                ),
+                Line::default(),
+                Line::styled(
+                    widgets::fit(&track.artist_line(), 60),
+                    theme.fg(theme.subtle),
+                ),
+            ];
+            let at = widgets::centered(middle, middle.width, 3);
+            frame.render_widget(
+                Paragraph::new(rows.to_vec()).alignment(Alignment::Center),
+                at,
+            );
+        }
+    }
+
+    let bar = widgets::centered(bar, 100.min(bar.width), 1);
+    draw_progress(frame, app, theme, bar, now);
+    draw_controls(frame, app, theme, controls);
+}
+
+// ---- Cassette ------------------------------------------------------------
+
+/// Cassette: the lyrics on the left, the tape and the song on the right.
+fn draw_cassette_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let [left, _, right] = Layout::horizontal([
+        Constraint::Min(20),
+        Constraint::Length(3),
+        Constraint::Percentage(50),
+    ])
+    .areas(area);
+    let [tape, _, details] = Layout::vertical([
+        Constraint::Min(8),
+        Constraint::Length(1),
+        Constraint::Length(9),
+    ])
+    .areas(right);
+    let shell = draw_cassette(frame, app, theme, tape, now);
+    let width = shell.width.max(48).min(right.width);
+    draw_details_aligned(
+        frame,
+        app,
+        theme,
+        Rect {
+            x: right.x + (right.width - width) / 2,
+            width,
+            ..details
+        },
+        now,
+        Alignment::Center,
+    );
+    draw_panel(frame, app, theme, left, now);
+}
+
+/// A cassette, as large as fits in `area`: the album on its label, and
+/// two reels in the window that wind the tape across as the song plays.
+/// The reel with less tape on it turns faster, as on a real deck.
+fn draw_cassette(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) -> Rect {
+    use ratatui::{
+        symbols::Marker,
+        widgets::canvas::{Canvas, Circle, Line as CanvasLine},
+    };
+    // A real cassette is about 1.6 times as wide as it is tall; cells are
+    // about twice as tall as wide.
+    let width = area.width.min(area.height * 32 / 10).min(72);
+    let height = (width * 10 / 32).max(12).min(area.height);
+    let shell = widgets::centered(area, width, height);
+    if shell.width < 36 || shell.height < 12 {
+        return draw_cover(frame, app, theme, area, now);
+    }
+    let Some(track) = app.playback.track.clone() else {
+        return shell;
+    };
+
+    let base = theme.base();
+    let body = base.mix(theme.accent, 0.16).mix(Rgb(255, 255, 255), 0.04);
+    let paper = Rgb(238, 230, 212).mix(theme.accent, 0.08);
+    let ink = Rgb(40, 36, 32);
+    let window_bg = base.mix(Rgb(0, 0, 0), 0.35);
+    let tape = Rgb(132, 88, 54).mix(theme.accent, 0.12);
+
+    // The shell, with a screw in each corner.
+    frame.render_widget(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(theme.fg(theme.accent.mix(body, 0.35)))
+            .style(Style::new().bg(body.into())),
+        shell,
+    );
+    let screw = Style::new().fg(theme.muted.into()).bg(body.into());
+    let buf = frame.buffer_mut();
+    for (x, y) in [
+        (shell.x + 1, shell.y + 1),
+        (shell.right() - 2, shell.y + 1),
+        (shell.x + 1, shell.bottom() - 2),
+        (shell.right() - 2, shell.bottom() - 2),
+    ] {
+        buf[(x, y)].set_symbol("⊕").set_style(screw);
+    }
+
+    // The label: a coloured stripe, side A and the song.
+    let label = Rect {
+        x: shell.x + 3,
+        y: shell.y + 1,
+        width: shell.width - 6,
+        height: shell.height * 7 / 10,
+    };
+    frame.render_widget(Block::new().style(Style::new().bg(paper.into())), label);
+    let stripe = Rect { height: 1, ..label };
+    frame.render_widget(
+        Block::new().style(Style::new().bg(theme.accent.into())),
+        Rect {
+            y: label.y + 2,
+            ..stripe
+        },
+    );
+    let text_x = label.x + 2;
+    let text_width = label.width.saturating_sub(4);
+    let line = Line::from(vec![
+        Span::styled(
+            " A ",
+            Style::new()
+                .fg(paper.into())
+                .bg(ink.into())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  {}", widgets::fit(&track.title, text_width as usize - 6)),
+            Style::new().fg(ink.into()).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line),
+        Rect::new(text_x, label.y, text_width, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            widgets::fit(&track.artist_line(), text_width as usize),
+            Style::new().fg(ink.mix(paper, 0.35).into()),
+        )),
+        Rect::new(text_x, label.y + 1, text_width, 1),
+    );
+    let duration = format!(
+        "{}  ·  Dolby NR  ·  C{}",
+        format_time(track.duration_ms),
+        (track.duration_ms / 60_000 * 2).clamp(46, 120)
+    );
+    frame.render_widget(
+        Paragraph::new(Line::styled(duration, Style::new().fg(paper.into())))
+            .alignment(Alignment::Right),
+        Rect::new(text_x, label.y + 2, text_width, 1),
+    );
+
+    // The window with the reels.
+    let window = Rect {
+        x: label.x + label.width / 6,
+        y: label.y + 4,
+        width: label.width - label.width / 3,
+        height: label.height.saturating_sub(5).max(3),
+    };
+    let progress = app.playback.progress(now) as f32;
+    let seconds = app.playback.position(now) as f32 / 1000.0;
+    let (w, h) = (
+        f64::from(window.width) * 2.0,
+        f64::from(window.height) * 4.0,
+    );
+    let hub = (h * 0.16).max(2.0);
+    let full = (h * 0.46).min(w * 0.22);
+    // Tape is wound by area, so the radius follows the square root.
+    let radius = |share: f32| {
+        let inner = hub * 1.25;
+        (inner * inner + (full * full - inner * inner) * f64::from(share.clamp(0.0, 1.0))).sqrt()
+    };
+    let left_r = radius(1.0 - progress);
+    let right_r = radius(progress);
+    let centres = [(w * 0.27, h * 0.5), (w * 0.73, h * 0.5)];
+    // Linear tape speed is constant, so a reel turns at speed / radius.
+    let turn = |r: f64| -(f64::from(seconds) * 9.0 / r.max(1.0));
+    let spin = [turn(left_r), turn(right_r)];
+    let canvas = Canvas::default()
+        .marker(Marker::Braille)
+        .background_color(window_bg.into())
+        .x_bounds([0.0, w])
+        .y_bounds([0.0, h])
+        .paint(move |ctx| {
+            for (i, &(cx, cy)) in centres.iter().enumerate() {
+                let r = if i == 0 { left_r } else { right_r };
+                // The wound tape: rings, dense enough to read as one pack.
+                let mut ring = hub * 1.25;
+                while ring <= r {
+                    ctx.draw(&Circle {
+                        x: cx,
+                        y: cy,
+                        radius: ring,
+                        color: tape.into(),
+                    });
+                    ring += 0.7;
+                }
+                ctx.draw(&Circle {
+                    x: cx,
+                    y: cy,
+                    radius: hub,
+                    color: Rgb(235, 235, 235).into(),
+                });
+                // Six teeth on the hub, turning.
+                for k in 0..6 {
+                    let a = spin[i] + f64::from(k) * std::f64::consts::TAU / 6.0;
+                    ctx.draw(&CanvasLine {
+                        x1: cx + a.cos() * hub * 0.35,
+                        y1: cy + a.sin() * hub * 0.35,
+                        x2: cx + a.cos() * hub,
+                        y2: cy + a.sin() * hub,
+                        color: Rgb(235, 235, 235).into(),
+                    });
+                }
+            }
+            // The tape running under both reels.
+            ctx.draw(&CanvasLine {
+                x1: centres[0].0,
+                y1: centres[0].1 - left_r,
+                x2: centres[1].0,
+                y2: centres[1].1 - right_r,
+                color: tape.mix(Rgb(255, 255, 255), 0.15).into(),
+            });
+        });
+    frame.render_widget(canvas, window);
+
+    // The bottom edge: the head opening and its guide holes.
+    let bottom = shell.bottom() - 2;
+    let opening = widgets::centered(
+        Rect::new(shell.x, bottom, shell.width, 1),
+        (shell.width / 2).max(20),
+        1,
+    );
+    let holes = Line::from(Span::styled(
+        "╱   ○     ●     ●     ○   ╲",
+        Style::new().fg(theme.muted.into()).bg(body.into()),
+    ));
+    frame.render_widget(Paragraph::new(holes).alignment(Alignment::Center), opening);
+    shell
 }
