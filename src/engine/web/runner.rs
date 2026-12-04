@@ -36,6 +36,11 @@ use crate::{
 // ends, so a calm pace costs nothing visible.
 const POLL_PLAYING: Duration = Duration::from_secs(2);
 const POLL_IDLE: Duration = Duration::from_secs(5);
+/// Once nothing has played for [`IDLE_AFTER`], poll this slowly. Pressing a
+/// key still checks at once, so this only delays noticing music started
+/// elsewhere (a phone), and it spares the client ID's quota.
+const POLL_ASLEEP: Duration = Duration::from_secs(30);
+const IDLE_AFTER: Duration = Duration::from_secs(60);
 const DEVICE_REFRESH: Duration = Duration::from_secs(30);
 /// Check the result of a command this soon after it succeeds.
 const CONFIRM_DELAY: Duration = Duration::from_millis(300);
@@ -251,6 +256,8 @@ pub struct Engine {
     volume: Throttle<u8>,
     seek: Throttle<u32>,
     skip: Option<SkipWait>,
+    /// Since when nothing has been playing.
+    idle_since: Option<Instant>,
 
     /// Ember's own speaker, while it runs.
     speaker: Option<Speaker>,
@@ -364,6 +371,7 @@ impl Engine {
             volume: Throttle::default(),
             seek: Throttle::default(),
             skip: None,
+            idle_since: None,
             speaker: None,
             speaker_state: watch::Sender::new(SpeakerState::Off),
             speaker_generation: 0,
@@ -424,6 +432,8 @@ impl Engine {
 
     async fn handle_command(&mut self, command: Command) {
         log::debug!("command: {command:?}");
+        // The user is here: poll at the normal pace again.
+        self.idle_since = None;
         match command {
             Command::SignIn => self.start_sign_in(),
             Command::CancelSignIn => {
@@ -544,7 +554,16 @@ impl Engine {
                     duration_ms: None,
                 });
                 self.query(move |api| async move {
-                    let playlists = api.playlists().await?;
+                    let playlists = match api.playlists().await {
+                        Ok(playlists) => playlists,
+                        Err(ApiError::SignInRequired) => return Err(ApiError::SignInRequired),
+                        // Shown in the library, which would otherwise keep
+                        // saying "Loading".
+                        Err(e) => {
+                            log::warn!("loading playlists failed: {e}");
+                            return Ok(Event::PlaylistsFailed(e.user_message()));
+                        }
+                    };
                     let items = liked
                         .into_iter()
                         .chain(playlists.iter().map(|p| p.catalog_item()))
@@ -1079,8 +1098,17 @@ impl Engine {
                 }
                 let remaining = state.as_ref().and_then(remaining_ms);
                 self.apply_state(state);
+                let now = Instant::now();
+                let idle_for = if self.snapshot.is_playing {
+                    self.idle_since = None;
+                    Duration::ZERO
+                } else {
+                    now - *self.idle_since.get_or_insert(now)
+                };
                 let mut interval = if self.snapshot.is_playing {
                     POLL_PLAYING
+                } else if idle_for >= IDLE_AFTER {
+                    POLL_ASLEEP
                 } else {
                     POLL_IDLE
                 };
@@ -1491,7 +1519,7 @@ async fn find_or_open_device(
                 log::info!("Ember's speaker isn't listed; using another device");
                 break;
             }
-            sleep(Duration::from_millis(500)).await;
+            sleep(Duration::from_secs(1)).await;
             devices = api.devices().await?;
         }
     }
@@ -1528,9 +1556,13 @@ async fn find_or_open_app(
         return Err(ApiError::NoDevice);
     }
 
+    // The app takes a few seconds to start: look after 1, 3, 6, 10 and 15 s
+    // rather than every second, to go easy on the rate limit.
     let deadline = Instant::now() + DEVICE_WAIT;
+    let mut pause = Duration::from_secs(1);
     while Instant::now() < deadline {
-        sleep(Duration::from_secs(1)).await;
+        sleep(pause).await;
+        pause += Duration::from_secs(1);
         let devices = others(api.devices().await?);
         if let Some(id) = pick_device(&devices).and_then(|d| d.id.clone()) {
             let _ = events.send(Event::Notice("Playing through the Spotify app.".into()));
@@ -1540,9 +1572,13 @@ async fn find_or_open_app(
     Err(ApiError::NoDevice)
 }
 
-/// Start the Spotify app. On macOS it starts hidden in the background, so
-/// it doesn't take over the screen.
+/// Start the Spotify app. On macOS it starts hidden in the background and
+/// on Windows minimized, so it doesn't take over the screen.
 fn open_spotify_app() -> bool {
+    #[cfg(windows)]
+    if open_spotify_minimized() {
+        return true;
+    }
     #[cfg(target_os = "macos")]
     {
         let hidden = std::process::Command::new("open")
@@ -1556,6 +1592,42 @@ fn open_spotify_app() -> bool {
         }
     }
     open::that_detached("spotify:").is_ok()
+}
+
+/// Windows: start `Spotify.exe --minimized` (the flag Spotify's own
+/// start-up entry uses), from the classic installer's folder or the
+/// Microsoft Store app's command alias. The app is detached from Ember's
+/// console, so it keeps playing after Ember quits.
+#[cfg(windows)]
+fn open_spotify_minimized() -> bool {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let candidates = [
+        std::env::var_os("APPDATA")
+            .map(|d| std::path::PathBuf::from(d).join(r"Spotify\Spotify.exe")),
+        std::env::var_os("LOCALAPPDATA")
+            .map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\Spotify.exe")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .filter(|p| p.exists())
+        .any(|exe| {
+            let started = std::process::Command::new(&exe)
+                .arg("--minimized")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+                .spawn()
+                .is_ok();
+            if started {
+                log::info!("started {} --minimized", exe.display());
+            }
+            started
+        })
 }
 
 /// Ember's own speaker in Spotify's device list.

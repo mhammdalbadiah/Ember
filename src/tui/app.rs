@@ -332,6 +332,8 @@ pub struct App {
     pub overlay: Option<Overlay>,
     pub notice: Option<Notice>,
     pub playlists: Option<Vec<CatalogItem>>,
+    /// Why the playlists didn't load, shown in the library.
+    pub playlists_error: Option<String>,
     pub cover: Option<CoverState>,
     pub covers_enabled: bool,
     /// The terminal shows real images (kitty, sixel or iTerm2 graphics).
@@ -399,6 +401,7 @@ impl App {
             overlay: None,
             notice: None,
             playlists: None,
+            playlists_error: None,
             cover: None,
             covers_enabled,
             graphics: false,
@@ -571,7 +574,8 @@ impl App {
                     | ConnectionState::Reconnecting { .. }
             )
             || matches!(&self.overlay, Some(Overlay::Search(s)) if s.loading)
-            || matches!(&self.overlay, Some(Overlay::Library { .. }) if self.playlists.is_none())
+            || matches!(&self.overlay, Some(Overlay::Library { .. })
+                if self.playlists.is_none() && self.playlists_error.is_none())
     }
 
     /// Timers: search debounce and notice expiry.
@@ -625,7 +629,11 @@ impl App {
                     search.loading = false;
                 }
             }
-            Event::Playlists(items) => self.playlists = Some(items),
+            Event::Playlists(items) => {
+                self.playlists_error = None;
+                self.playlists = Some(items);
+            }
+            Event::PlaylistsFailed(message) => self.playlists_error = Some(message),
             Event::Queue(mut tracks) => {
                 // Asked for right after a skip, Spotify may still list the
                 // song now showing as next. Keep only what comes after it.
@@ -1588,6 +1596,7 @@ impl App {
 
     fn open_library(&mut self) {
         // Always refresh: playlists change in other apps.
+        self.playlists_error = None;
         self.command(Command::LoadPlaylists);
         self.overlay = Some(Overlay::Library {
             filter: Input::default(),

@@ -1,12 +1,14 @@
 //! Wave's bars: what they show and how they move.
 //!
 //! Spotify plays the sound, not Ember, so Ember can't hear the song
-//! directly. On Linux it can listen to what the computer is playing, like
-//! cava does: it records the default output's monitor with `parec`
-//! (PipeWire and PulseAudio) or `pw-record`, and turns it into a spectrum.
-//! Nothing is saved or sent anywhere. When that isn't possible (macOS,
-//! Spotify playing on another device, `--bars pattern`) the bars follow a
-//! lively pattern on a steady beat instead.
+//! directly. On Linux and Windows it can listen to what the computer is
+//! playing, like cava does: on Linux it records the default output's
+//! monitor with `parec` (PipeWire and PulseAudio) or `pw-record`; on Windows
+//! it opens a WASAPI loopback stream on the default output (see
+//! [`loopback`]). Either way the sound becomes a spectrum. Nothing is saved
+//! or sent anywhere. When that isn't possible (macOS, Spotify playing on
+//! another device, `--bars pattern`) the bars follow a lively pattern on a
+//! steady beat instead.
 //!
 //! Either way the bars move like cava's: they jump up quickly, fall back
 //! with gravity, and sink slowly to rest when the music stops.
@@ -18,6 +20,9 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+#[cfg(all(windows, feature = "librespot-backend"))]
+mod loopback;
 
 /// Where the bars come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -56,12 +61,37 @@ pub struct Heard {
 /// Listens to the computer's sound in the background until dropped.
 pub struct Listener {
     heard: Arc<Mutex<Heard>>,
-    child: Child,
+    source: Source,
+}
+
+/// What the sound comes from.
+enum Source {
+    /// A recorder program (Linux).
+    Recorder(Child),
+    /// A loopback stream on the default output (Windows). Dropping it stops
+    /// the stream.
+    #[cfg(all(windows, feature = "librespot-backend"))]
+    #[allow(dead_code)] // Held only to be dropped.
+    Loopback(loopback::Loopback),
 }
 
 impl Listener {
-    /// Start listening, if a recorder is installed.
+    /// Start listening, if the computer's sound can be heard.
     pub fn start() -> Option<Self> {
+        #[cfg(all(windows, feature = "librespot-backend"))]
+        {
+            let heard = Arc::new(Mutex::new(Heard::default()));
+            return loopback::Loopback::start(heard.clone()).map(|stream| Self {
+                heard,
+                source: Source::Loopback(stream),
+            });
+        }
+        #[allow(unreachable_code)]
+        Self::start_recorder()
+    }
+
+    /// Start a recorder program, if one is installed.
+    fn start_recorder() -> Option<Self> {
         let rate = RATE.to_string();
         let recorders: [(&str, Vec<&str>); 2] = [
             (
@@ -116,7 +146,10 @@ impl Listener {
                 let _ = child.kill();
                 return None;
             }
-            return Some(Self { heard, child });
+            return Some(Self {
+                heard,
+                source: Source::Recorder(child),
+            });
         }
         log::info!("no parec or pw-record: Wave's bars follow a pattern");
         None
@@ -129,8 +162,12 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // The only kind of source on most systems.
+        #[allow(irrefutable_let_patterns)]
+        if let Source::Recorder(child) = &mut self.source {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 

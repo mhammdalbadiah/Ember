@@ -91,6 +91,8 @@ pub enum Event {
         items: Vec<CatalogItem>,
     },
     Playlists(Vec<CatalogItem>),
+    /// The playlists couldn't be loaded; what to tell the user.
+    PlaylistsFailed(String),
     /// Tracks that play after the current one.
     Queue(Vec<TrackInfo>),
     /// Whether a song is in the user's Liked Songs.

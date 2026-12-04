@@ -59,8 +59,8 @@ impl ApiError {
                 .into(),
             Self::PremiumRequired => "Controlling playback needs a Spotify Premium account.".into(),
             Self::RateLimited(after) => format!(
-                "Spotify asked Ember to slow down. Trying again in {} s.",
-                after.as_secs().max(1)
+                "Spotify asked Ember to slow down. Trying again in {}.",
+                wait_text(*after)
             ),
             Self::Restricted(message) => format!("Spotify couldn't do that: {message}"),
             Self::Http { status, .. } => format!("Spotify returned an error (HTTP {status})."),
@@ -100,6 +100,25 @@ impl Default for Endpoints {
     }
 }
 
+/// Longest rate-limit wait Ember honours (a day).
+const MAX_RATE_LIMIT_WAIT: u64 = 24 * 60 * 60;
+
+/// "45 s", "3 min", "2 h 5 min".
+pub fn wait_text(wait: Duration) -> String {
+    let secs = wait.as_secs().max(1);
+    if secs < 90 {
+        format!("{secs} s")
+    } else if secs < 3600 {
+        format!("{} min", secs.div_ceil(60))
+    } else {
+        let minutes = secs.div_ceil(60);
+        match minutes % 60 {
+            0 => format!("{} h", minutes / 60),
+            m => format!("{} h {m} min", minutes / 60),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Api {
     inner: Arc<Inner>,
@@ -109,6 +128,9 @@ struct Inner {
     http: reqwest::Client,
     endpoints: Endpoints,
     tokens: Mutex<TokenSet>,
+    /// After a 429, no request goes out before this. Asking again while
+    /// Spotify says wait only makes the wait longer.
+    cooldown_until: std::sync::Mutex<Option<std::time::Instant>>,
     /// Where refreshed tokens are saved. `None` in tests.
     token_path: Option<PathBuf>,
 }
@@ -125,6 +147,7 @@ impl Api {
                 http,
                 endpoints,
                 tokens: Mutex::new(tokens),
+                cooldown_until: std::sync::Mutex::new(None),
                 token_path,
             }),
         }
@@ -302,6 +325,10 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<Option<String>, ApiError> {
+        if let Some(left) = self.cooldown_left() {
+            log::debug!("holding {method} {path} for {left:?} (rate limited)");
+            return Err(ApiError::RateLimited(left));
+        }
         let mut token = self.access_token().await?;
         for attempt in 0..2 {
             let url = format!("{}{path}", self.inner.endpoints.api_base);
@@ -330,9 +357,15 @@ impl Api {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.trim().parse::<u64>().ok())
                     .unwrap_or(5);
-                return Err(ApiError::RateLimited(Duration::from_secs(
-                    secs.clamp(1, 120),
-                )));
+                log::warn!("{method} {path}: rate limited, Spotify says wait {secs} s");
+                // Spotify can ask for long waits (hours) once a client ID has
+                // gone over its quota. Asking earlier only extends them, so
+                // honour the whole wait.
+                let wait = Duration::from_secs(secs.clamp(1, MAX_RATE_LIMIT_WAIT));
+                if let Ok(mut until) = self.inner.cooldown_until.lock() {
+                    *until = Some(std::time::Instant::now() + wait);
+                }
+                return Err(ApiError::RateLimited(wait));
             }
             let text = response.text().await?;
             if status.is_success() {
@@ -341,6 +374,15 @@ impl Api {
             return Err(classify(status, &text));
         }
         Err(ApiError::SignInRequired)
+    }
+
+    /// Time left before requests may go out again after a 429.
+    fn cooldown_left(&self) -> Option<Duration> {
+        let until = (*self.inner.cooldown_until.lock().ok()?)?;
+        until
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|left| !left.is_zero())
+            .map(|left| left.max(Duration::from_secs(1)))
     }
 
     /// A valid access token, refreshing first if it's about to expire.
@@ -434,6 +476,15 @@ pub fn classify(status: StatusCode, body: &str) -> ApiError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waits_read_naturally() {
+        use super::wait_text;
+        assert_eq!(wait_text(Duration::from_secs(7)), "7 s");
+        assert_eq!(wait_text(Duration::from_secs(120)), "2 min");
+        assert_eq!(wait_text(Duration::from_secs(3600)), "1 h");
+        assert_eq!(wait_text(Duration::from_secs(7500)), "2 h 5 min");
+    }
+
     use super::*;
 
     #[test]
