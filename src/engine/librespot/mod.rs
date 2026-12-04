@@ -1,11 +1,13 @@
-//! Built-in playback through librespot (optional, `librespot-backend` feature).
+//! librespot pieces (feature `librespot-backend`, on by default).
 //!
-//! Ember plays through librespot only when built with
-//! `--features librespot-backend` and started with `EMBER_BACKEND=librespot`.
-//! It's off by default because Spotify refuses audio keys to librespot for
-//! many accounts (librespot issue #1649), which leaves tracks undecryptable.
+//! [`connection`] builds the Spotify Connect device that Ember's own speaker
+//! (`engine::speaker`) plays through. The rest is an older, standalone engine
+//! that does everything through librespot, opt-in with
+//! `EMBER_BACKEND=librespot`. It is off by default because Spotify refuses
+//! audio keys to librespot for many accounts (librespot issue #1649), and
+//! without the Web API it has no fallback.
 
-mod connection;
+pub(crate) mod connection;
 mod convert;
 mod error;
 mod runner;

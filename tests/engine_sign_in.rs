@@ -23,6 +23,8 @@ fn test_config() -> AppConfig {
     };
     let mut config = AppConfig::from_lookup(|_| None, paths);
     config.redirect_port = free_port();
+    // Stay off Spotify's servers.
+    config.speaker = false;
     config
 }
 

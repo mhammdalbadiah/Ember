@@ -26,8 +26,9 @@ use crate::{
     version,
     about = "A fast, beautiful Spotify player for your terminal.",
     long_about = "A fast, beautiful Spotify player for your terminal.\n\n\
-        Run `ember` to open the player. Ember controls the official Spotify app \
-        (on this computer, your phone or a speaker) and needs Spotify Premium."
+        Run `ember` to open the player. Ember plays music itself where Spotify \
+        allows it, and otherwise controls the official Spotify app (on this \
+        computer, your phone or a speaker). Needs Spotify Premium."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -77,6 +78,10 @@ pub struct Cli {
     /// the player to pick one and keep it. Also read from EMBER_THEME.
     #[arg(long, global = true, value_enum, env = "EMBER_THEME")]
     pub theme: Option<tui::Look>,
+    /// Always play through the Spotify app, never through Ember itself.
+    /// Same as EMBER_SPEAKER=off.
+    #[arg(long, global = true)]
+    pub app: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -142,8 +147,11 @@ pub enum RepeatArg {
 }
 
 /// Parse the command line and run it.
-pub fn main(config: AppConfig) -> ExitCode {
+pub fn main(mut config: AppConfig) -> ExitCode {
     let cli = Cli::parse();
+    if cli.app {
+        config.speaker = false;
+    }
     let Some(command) = cli.command else {
         let options = tui::Options {
             images: if cli.no_covers {
