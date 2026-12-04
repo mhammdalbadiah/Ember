@@ -472,7 +472,7 @@ fn draw_vinyl(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
         return draw_cover(frame, app, theme, area, now);
     };
     let hidden = app.overlay.is_some() && app.cover_blocks_overlays;
-    let position = app.playback.position(now);
+    let turn = app.spin.turn(now);
     let animated = app.logo_animated;
     // Make the next song's record ahead of time, so a skip swaps the label
     // straight away.
@@ -506,12 +506,13 @@ fn draw_vinyl(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
         return draw_cover(frame, app, theme, area, now);
     };
     if !hidden {
-        draw_record(frame, frames, slot, animated.then_some(position));
+        draw_record(frame, frames, slot, animated.then_some(turn));
     }
     slot
 }
 
-/// The record's frames in `slot`, turned to `position` (still when `None`).
+/// The record's frames in `slot`, turned to `position` (ms of turning;
+/// still when `None`).
 ///
 /// With kitty graphics the first frame is the whole record, still, and
 /// the rest are its label turning, drawn over the middle cells; otherwise
@@ -723,7 +724,7 @@ fn draw_progress(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, no
 
     app.hits.progress = Some(bar);
     let width = bar.width as usize;
-    let progress = app.playback.progress(now).clamp(0.0, 1.0);
+    let progress = app.playback.shown_progress(now).clamp(0.0, 1.0);
     // Two steps per cell (full and half blocks) for smooth motion.
     let steps = (progress * (width.saturating_sub(1) * 2) as f64).round() as usize;
     let knob = steps / 2;
@@ -902,6 +903,10 @@ fn draw_panel(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
     match app.panel {
         Panel::Lyrics => draw_lyrics(frame, app, theme, body, now, None),
         Panel::Queue => draw_queue(frame, app, theme, body, now),
+    }
+    // Switching between lyrics and the queue fades the new one in.
+    if let Some(t) = app.panel_fade_level(now) {
+        super::fade_in(frame, theme, body, t);
     }
 }
 
@@ -1336,7 +1341,8 @@ fn draw_cassette(
         height: label.height.saturating_sub(5).max(3),
     };
     let progress = app.playback.progress(now) as f32;
-    let seconds = app.playback.position(now) as f32 / 1000.0;
+    // The reels coast to a stop on pause instead of halting dead.
+    let seconds = app.spin.turn(now) as f32 / 1000.0;
     let (w, h) = (
         f64::from(window.width) * 2.0,
         f64::from(window.height) * 4.0,
