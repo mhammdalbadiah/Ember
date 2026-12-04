@@ -49,7 +49,7 @@ impl Unusable {
                                   (a block on many newer accounts)"
                 .to_owned(),
             Self::SignInRefused => {
-                "Spotify didn't accept Ember's sign-in for built-in playback".to_owned()
+                "Spotify turned down Ember's own player when it signed in".to_owned()
             }
             Self::PremiumRequired => "Built-in playback needs Spotify Premium".to_owned(),
             Self::NoAudioDevice => "Ember couldn't open your speakers or headphones".to_owned(),
@@ -134,7 +134,8 @@ mod imp {
     use std::{sync::Arc, time::Duration};
 
     use librespot_core::{
-        Error, SpotifyUri, authentication::Credentials, error::ErrorKind, session::Session,
+        Error, SpotifyUri, authentication::Credentials, config::SessionConfig, error::ErrorKind,
+        session::Session,
     };
     use librespot_metadata::{Metadata, Track, audio::AudioFiles};
     use librespot_playback::player::PlayerEvent;
@@ -227,6 +228,13 @@ mod imp {
         };
 
         log::info!("speaker: connecting");
+        // The access token comes from Ember's sign-in (often the user's own
+        // client ID); Spotify accepts it once to log the device in. After
+        // that librespot fetches its own tokens with the stored credentials,
+        // and Spotify only takes those with librespot's client ID: with any
+        // other it answers "Login request was denied: BAD_REQUEST".
+        let mut config = config;
+        config.client_id = SessionConfig::default().client_id;
         let credentials = Credentials::with_access_token(token);
         let mut conn = match Connection::open(&config, None, credentials).await {
             Ok(conn) => conn,
@@ -242,6 +250,9 @@ mod imp {
                     }
                     ConnectFailure::NoAudioDevice => {
                         SpeakerEvent::Unusable(Unusable::NoAudioDevice)
+                    }
+                    ConnectFailure::Other(detail) if is_login_denied(&detail) => {
+                        SpeakerEvent::Unusable(Unusable::SignInRefused)
                     }
                     ConnectFailure::Other(detail) => {
                         SpeakerEvent::Unusable(Unusable::Other(detail))
@@ -311,6 +322,12 @@ mod imp {
         }
         conn.close().await;
         log::info!("speaker: stopped");
+    }
+
+    /// Spotify turned down the device's sign-in (login5).
+    fn is_login_denied(detail: &str) -> bool {
+        detail.contains("Login request was denied")
+            || detail.contains("Couldn't successfully authenticate")
     }
 
     fn apply(conn: &Connection, command: SpeakerCommand) {
@@ -443,6 +460,14 @@ mod imp {
                 key_answer::<()>(Err(Error::aborted("timeout"))),
                 Probe::Unknown
             );
+        }
+
+        #[test]
+        fn denied_logins_are_recognised() {
+            assert!(is_login_denied(
+                "Invalid state { Login request was denied: BAD_REQUEST }"
+            ));
+            assert!(!is_login_denied("connection reset"));
         }
 
         #[test]

@@ -9,18 +9,26 @@ const LOG_FILE: &str = "ember.log";
 const PREVIOUS_LOG_FILE: &str = "ember.previous.log";
 const DEFAULT_FILTER: &str = "warn,ember=info,librespot=warn";
 
-/// Start logging to `<log_dir>/ember.log` (the last run is kept as
-/// `ember.previous.log`). Set `RUST_LOG` to change the level, e.g.
-/// `RUST_LOG=ember=debug,librespot=debug`. Returns the log file path.
-pub fn init(log_dir: &Path) -> Option<PathBuf> {
+/// Start logging to `<log_dir>/ember.log`. Set `RUST_LOG` to change the
+/// level, e.g. `RUST_LOG=ember=debug,librespot=debug`. Returns the log file
+/// path.
+///
+/// `fresh` (opening the player) starts a new file and keeps the last one as
+/// `ember.previous.log`. One-shot commands (`ember next`) add to the current
+/// file instead, so they never push the player's log out of the way.
+pub fn init(log_dir: &Path, fresh: bool) -> Option<PathBuf> {
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| DEFAULT_FILTER.to_owned());
     let mut builder = env_logger::Builder::new();
     builder.parse_filters(&filter);
 
     let path = log_dir.join(LOG_FILE);
     let file = fs::create_dir_all(log_dir).and_then(|()| {
-        let _ = fs::rename(&path, log_dir.join(PREVIOUS_LOG_FILE));
-        fs::File::create(&path)
+        if fresh {
+            let _ = fs::rename(&path, log_dir.join(PREVIOUS_LOG_FILE));
+            fs::File::create(&path)
+        } else {
+            fs::OpenOptions::new().create(true).append(true).open(&path)
+        }
     });
 
     let logged_to = match file {
