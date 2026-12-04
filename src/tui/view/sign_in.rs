@@ -127,7 +127,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
                 theme.fg(theme.warning),
             ));
             lines.push(subtle(&format!(
-                "Trying again in {retry_in_secs} s. Press r to try now."
+                "Trying again in {}. Press r to try now.",
+                crate::engine::web::api::wait_text(std::time::Duration::from_secs(*retry_in_secs))
             )));
         }
         ConnectionState::Failed { message } if message.contains("press i") => {
