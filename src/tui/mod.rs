@@ -17,6 +17,7 @@ mod media;
 mod palette;
 mod playback;
 mod spectrum;
+mod spin;
 mod theme;
 mod view;
 

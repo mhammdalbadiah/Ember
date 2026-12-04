@@ -25,6 +25,7 @@ use super::{
     media::{self, Cover, Loaded, Picture},
     playback::{PlayStatus, Playback},
     spectrum::{BarsSource, Heard, Motion},
+    spin::Spin,
     theme::{self, AccentFade, DEFAULT_ACCENT, Theme},
 };
 use crate::{
@@ -65,6 +66,14 @@ const IDLE_FRAME: Duration = Duration::from_millis(250);
 /// Lyrics are shown this far ahead, so a line appears as it's sung.
 pub const LYRIC_LEAD_MS: u32 = 250;
 pub const COVER_FADE: Duration = Duration::from_millis(540);
+/// Pop-ups fade in over the dimmed player...
+pub const OVERLAY_OPEN: Duration = Duration::from_millis(170);
+/// ...and out a little quicker.
+pub const OVERLAY_CLOSE: Duration = Duration::from_millis(130);
+/// The highlighted row in a list glides to the next one.
+pub const HIGHLIGHT_GLIDE: Duration = Duration::from_millis(110);
+/// Lyrics and the queue cross-fade when switching.
+pub const PANEL_FADE: Duration = Duration::from_millis(240);
 
 /// Work for the event loop.
 #[derive(Debug, Clone, PartialEq)]
@@ -189,6 +198,85 @@ impl LyricCursor {
             self.current = line;
             self.since = near.then_some(now);
         }
+    }
+}
+
+/// A pop-up's entrance and exit.
+#[derive(Debug, Clone, Default)]
+pub struct OverlayMotion {
+    /// When the open pop-up appeared.
+    pub opened: Option<Instant>,
+    /// The pop-up just closed, fading away, and when it closed.
+    pub closing: Option<(Overlay, Instant)>,
+}
+
+impl OverlayMotion {
+    /// How visible the open pop-up is, 0 to 1, eased.
+    pub fn open_level(&self, now: Instant) -> f32 {
+        let t = self.opened.map_or(1.0, |at| {
+            now.saturating_duration_since(at).as_secs_f32() / OVERLAY_OPEN.as_secs_f32()
+        });
+        let t = t.clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    /// How visible the closing pop-up still is, 0 to 1, eased.
+    pub fn close_level(&self, now: Instant) -> f32 {
+        let Some((_, at)) = &self.closing else {
+            return 0.0;
+        };
+        let t = (now.saturating_duration_since(*at).as_secs_f32() / OVERLAY_CLOSE.as_secs_f32())
+            .clamp(0.0, 1.0);
+        (1.0 - t).powi(2)
+    }
+
+    fn is_animating(&self, now: Instant) -> bool {
+        self.open_level(now) < 1.0 || self.close_level(now) > 0.0
+    }
+}
+
+/// The highlighted row of a list, gliding from the last one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Highlight {
+    pub current: Option<usize>,
+    pub previous: Option<usize>,
+    pub since: Option<Instant>,
+}
+
+impl Highlight {
+    /// Follow the selected row.
+    pub fn follow(&mut self, selected: Option<usize>, now: Instant) {
+        if selected != self.current {
+            // A list opening (no row before) shows its highlight at once.
+            self.previous = if selected.is_some() {
+                self.current
+            } else {
+                None
+            };
+            self.since = self.previous.map(|_| now);
+            self.current = selected;
+        }
+    }
+
+    /// How highlighted row `i` is, 0 to 1.
+    pub fn weight(&self, i: usize, now: Instant) -> f32 {
+        let t = self.since.map_or(1.0, |at| {
+            (now.saturating_duration_since(at).as_secs_f32() / HIGHLIGHT_GLIDE.as_secs_f32())
+                .min(1.0)
+        });
+        let eased = 1.0 - (1.0 - t).powi(2);
+        if Some(i) == self.current {
+            eased
+        } else if Some(i) == self.previous {
+            1.0 - eased
+        } else {
+            0.0
+        }
+    }
+
+    fn is_animating(&self, now: Instant) -> bool {
+        self.since
+            .is_some_and(|at| now.saturating_duration_since(at) < HIGHLIGHT_GLIDE)
     }
 }
 
@@ -368,6 +456,12 @@ pub struct App {
     pub bars_source: BarsSource,
     /// The computer's sound, while Ember listens to it.
     pub heard: Option<Arc<std::sync::Mutex<Heard>>>,
+    /// Vinyl's record and Cassette's reels: spin up and coast down.
+    pub spin: Spin,
+    pub overlay_motion: OverlayMotion,
+    pub highlight: Highlight,
+    /// When the panel last switched between lyrics and the queue.
+    pub panel_since: Option<Instant>,
     liked_cache: HashMap<String, bool>,
     paint_background: bool,
     accent: AccentFade,
@@ -422,6 +516,10 @@ impl App {
             bars: Motion::default(),
             bars_source: BarsSource::Auto,
             heard: None,
+            spin: Spin::default(),
+            overlay_motion: OverlayMotion::default(),
+            highlight: Highlight::default(),
+            panel_since: None,
             liked_cache: HashMap::new(),
             paint_background,
             accent: AccentFade::new(DEFAULT_ACCENT),
@@ -482,10 +580,60 @@ impl App {
         matches!(self.connection, ConnectionState::Connected { .. })
     }
 
+    /// How far the panel's cross-fade is, 0 to 1, while it runs.
+    pub fn panel_fade_level(&self, now: Instant) -> Option<f32> {
+        let at = self.panel_since?;
+        let t = now.saturating_duration_since(at).as_secs_f32() / PANEL_FADE.as_secs_f32();
+        (t < 1.0).then_some(t)
+    }
+
+    /// Close the pop-up, letting it fade away.
+    fn close_overlay(&mut self, now: Instant) {
+        if let Some(overlay) = self.overlay.take() {
+            // Sixel and iTerm2 covers draw over everything, so the pop-up
+            // can't linger over them.
+            if !self.cover_blocks_overlays {
+                self.overlay_motion.closing = Some((overlay, now));
+            }
+        }
+    }
+
+    /// Keep pop-up and list motion in step with what's open. Called once
+    /// a frame, before drawing.
+    pub fn sync_motion(&mut self, now: Instant) {
+        let open = self.overlay.is_some();
+        match (open, self.overlay_motion.opened) {
+            (true, None) => {
+                // Opening over a pop-up that's still fading out: no second
+                // entrance, it just takes over.
+                let swap = self.overlay_motion.close_level(now) > 0.0;
+                self.overlay_motion.opened = Some(if swap {
+                    now.checked_sub(OVERLAY_OPEN).unwrap_or(now)
+                } else {
+                    now
+                });
+                self.overlay_motion.closing = None;
+            }
+            (false, Some(_)) => self.overlay_motion.opened = None,
+            _ => {}
+        }
+        if self.overlay_motion.close_level(now) <= 0.0 {
+            self.overlay_motion.closing = None;
+        }
+        let selected = match &self.overlay {
+            Some(Overlay::Search(s)) if !s.results.is_empty() => Some(s.selected),
+            Some(Overlay::Library { selected, .. }) => Some(*selected),
+            Some(Overlay::Devices { selected }) => Some(*selected),
+            Some(Overlay::Themes { selected, .. }) => Some(*selected),
+            _ => None,
+        };
+        self.highlight.follow(selected, now);
+    }
+
     /// When the loop should wake up next even without input.
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
         let frame = if self.is_animating(now) {
-            Some(now + frame_interval(self, now))
+            Some(next_frame(self, now))
         } else {
             self.next_playback_change(now)
         };
@@ -552,10 +700,10 @@ impl App {
             && ((self.look == Look::Wave
                 && self.playback.track.is_some()
                 && (self.playback.is_moving() || !self.bars.at_rest()))
-                || (matches!(self.look, Look::Cassette | Look::Aurora)
-                    && self.playback.is_playing())
+                || (self.look == Look::Aurora && self.playback.is_playing())
+                || (self.look == Look::Cassette && self.spin.is_moving(now))
                 || (self.look == Look::Vinyl
-                    && self.playback.is_playing()
+                    && self.spin.is_moving(now)
                     && self.logo_animated
                     && self.covers_enabled));
         (logo_visible && self.logo_animated)
@@ -564,6 +712,10 @@ impl App {
             || self.cover.as_ref().is_some_and(|c| c.fading(now))
             || self.fade_in_level(now).is_some()
             || self.lyric_cursor.progress(now) < 1.0
+            || (self.in_player() && self.playback.is_gliding(now))
+            || self.overlay_motion.is_animating(now)
+            || self.highlight.is_animating(now)
+            || self.panel_fade_level(now).is_some()
             || self.notice.as_ref().is_some_and(|n| n.fading(now))
             || matches!(self.playback.status, PlayStatus::Loading)
             || matches!(
@@ -682,7 +834,7 @@ impl App {
             self.on_track_changed(now);
             // Pop-ups that need a connection make no sense on the sign-in screen.
             if !matches!(self.overlay, Some(Overlay::ClientId { .. } | Overlay::Help)) {
-                self.overlay = None;
+                self.close_overlay(now);
             }
         }
         self.connection = state;
@@ -1112,7 +1264,7 @@ impl App {
                 self.playback.repeat = mode;
                 self.command(Command::SetRepeat(mode));
             }
-            KeyCode::Tab | KeyCode::BackTab => self.toggle_panel(),
+            KeyCode::Tab | KeyCode::BackTab => self.toggle_panel(now),
             KeyCode::Char('/') => self.overlay = Some(Overlay::Search(Search::default())),
             KeyCode::Char('l') => self.open_library(),
             KeyCode::Char('d') => {
@@ -1215,7 +1367,7 @@ impl App {
                 self.look = *original;
                 self.fade_in = Some((now, LOOK_FADE));
             }
-            self.overlay = None;
+            self.close_overlay(now);
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -1238,17 +1390,17 @@ impl App {
                         self.fade_in = Some((now, LOOK_FADE));
                     }
                 } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('t')) {
-                    self.overlay = None;
+                    self.close_overlay(now);
                     self.effects.push(Effect::SaveLook(self.look));
                     let name = self.look.name();
                     self.info(format!("{name} theme saved."), now);
                 } else if key.code == KeyCode::Char('q') {
-                    self.overlay = None;
+                    self.close_overlay(now);
                 }
             }
             Overlay::Help => {
                 if matches!(key.code, KeyCode::Char('?' | 'q') | KeyCode::Enter) {
-                    self.overlay = None;
+                    self.close_overlay(now);
                 }
             }
             Overlay::Search(search) => {
@@ -1257,7 +1409,7 @@ impl App {
                     search.selected = step(search.selected, count, up);
                 } else if key.code == KeyCode::Enter {
                     if let Some(item) = search.results.get(search.selected).cloned() {
-                        self.play_item(&item);
+                        self.play_item(&item, now);
                     }
                 } else if key.code == KeyCode::Tab || (ctrl && key.code == KeyCode::Char('a')) {
                     if let Some(item) = search.results.get(search.selected).cloned() {
@@ -1278,7 +1430,7 @@ impl App {
                     *selected = step(*selected, items.len(), up);
                 } else if key.code == KeyCode::Enter {
                     if let Some(item) = items.get(*selected).map(|i| (*i).clone()) {
-                        self.play_item(&item);
+                        self.play_item(&item, now);
                     }
                 } else if filter.handle(key) {
                     *selected = 0;
@@ -1290,20 +1442,20 @@ impl App {
                     *selected = step(*selected, self.devices.len(), up);
                 } else if key.code == KeyCode::Enter {
                     if let Some(device) = self.devices.get(*selected).cloned() {
-                        self.overlay = None;
+                        self.close_overlay(now);
                         if !device.is_active {
                             self.command(Command::TransferTo(device.id));
                         }
                     }
                 } else if key.code == KeyCode::Char('q') {
-                    self.overlay = None;
+                    self.close_overlay(now);
                 }
             }
             Overlay::Link { input, error } => {
                 if key.code == KeyCode::Enter {
                     match SpotifyLink::parse(input.trimmed()) {
                         Ok(link) => {
-                            self.overlay = None;
+                            self.close_overlay(now);
                             self.playback.status = PlayStatus::Loading;
                             self.command(Command::PlayLink(link));
                         }
@@ -1317,7 +1469,7 @@ impl App {
                 if key.code == KeyCode::Enter {
                     let id = input.trimmed().to_owned();
                     if id.is_empty() || is_valid_client_id(&id) {
-                        self.overlay = None;
+                        self.close_overlay(now);
                         self.effects.push(Effect::Engine(Command::SetClientId(id)));
                     } else {
                         *error = Some(
@@ -1374,7 +1526,7 @@ impl App {
                     && bar.contains(at)
                 {
                     self.scrubbing = Some(0);
-                    self.scrub_to(at.x, now);
+                    self.scrub_to(at.x, false, now);
                 } else if let Some((rect, control)) = self
                     .hits
                     .controls
@@ -1387,7 +1539,7 @@ impl App {
             }
             // Dragging along the bar moves the song with it, even past its ends.
             MouseEventKind::Drag(MouseButton::Left) if self.scrubbing.is_some() => {
-                self.scrub_to(at.x, now);
+                self.scrub_to(at.x, true, now);
             }
             MouseEventKind::Up(MouseButton::Left) => self.scrubbing = None,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -1441,11 +1593,21 @@ impl App {
     }
 
     fn seek_fraction(&mut self, fraction: f64, now: Instant) {
+        self.seek_fraction_with(fraction, false, now);
+    }
+
+    /// Seek to a fraction of the song. `snap` skips the bar's glide, for
+    /// dragging, where the bar must stay under the pointer.
+    fn seek_fraction_with(&mut self, fraction: f64, snap: bool, now: Instant) {
         let Some(duration) = self.playback.track.as_ref().map(|t| t.duration_ms) else {
             return;
         };
         let target = (f64::from(duration) * fraction.clamp(0.0, 1.0)) as i64;
-        let ms = self.playback.seek(target, now);
+        let ms = if snap {
+            self.playback.seek_snap(target, now)
+        } else {
+            self.playback.seek(target, now)
+        };
         self.command(Command::Seek(ms));
     }
 
@@ -1470,7 +1632,9 @@ impl App {
         self.command(Command::SetVolume(volume::from_percent(f32::from(percent))));
     }
 
-    fn scrub_to(&mut self, x: u16, now: Instant) {
+    /// Seek to the bar's column `x`. A press glides there; a drag (`snap`)
+    /// follows the pointer exactly.
+    fn scrub_to(&mut self, x: u16, snap: bool, now: Instant) {
         let Some(bar) = self.hits.progress.filter(|b| b.width > 1) else {
             return;
         };
@@ -1485,7 +1649,7 @@ impl App {
             return;
         }
         self.scrubbing = Some(target);
-        self.seek_fraction(fraction, now);
+        self.seek_fraction_with(fraction, snap, now);
     }
 
     fn click(&mut self, control: Control, rect: Rect, at: Position, now: Instant) {
@@ -1584,7 +1748,8 @@ impl App {
         }
     }
 
-    fn toggle_panel(&mut self) {
+    fn toggle_panel(&mut self, now: Instant) {
+        self.panel_since = Some(now);
         self.panel = match self.panel {
             Panel::Lyrics => {
                 self.command(Command::LoadQueue);
@@ -1604,8 +1769,8 @@ impl App {
         });
     }
 
-    fn play_item(&mut self, item: &CatalogItem) {
-        self.overlay = None;
+    fn play_item(&mut self, item: &CatalogItem, now: Instant) {
+        self.close_overlay(now);
         self.playback.status = PlayStatus::Loading;
         self.command(Command::PlayUri(item.uri.clone()));
     }
@@ -1663,11 +1828,54 @@ fn step(selected: usize, len: usize, up: bool) -> usize {
     }
 }
 
+/// When to draw the next frame while something moves.
+///
+/// Frames land on a steady grid counted from start-up rather than "now
+/// plus a frame": the time spent drawing doesn't stretch every frame, so
+/// motion keeps an even beat. A turning record wakes exactly when its
+/// picture changes, so no frame is shown twice or skipped.
+fn next_frame(app: &App, now: Instant) -> Instant {
+    if app.look == Look::Vinyl
+        && app.in_player()
+        && app.logo_animated
+        && frame_interval(app, now) == vinyl_frame_time()
+        && let Some(wait) = app.spin.until_step(
+            now,
+            f64::from(super::art::VINYL_TURN_MS) / super::art::VINYL_FRAMES as f64,
+        )
+    {
+        return now + wait;
+    }
+    on_grid(app.started, now, frame_interval(app, now))
+}
+
+/// The first multiple of `interval` after `origin` that's later than `now`.
+fn on_grid(origin: Instant, now: Instant, interval: Duration) -> Instant {
+    let interval = interval.max(Duration::from_millis(1));
+    let since = now.saturating_duration_since(origin).as_nanos();
+    let step = interval.as_nanos();
+    let next = (since / step + 1) * step;
+    origin + Duration::from_nanos(u64::try_from(next).unwrap_or(u64::MAX))
+}
+
+/// One picture of the turning record.
+fn vinyl_frame_time() -> Duration {
+    Duration::from_millis(u64::from(
+        super::art::VINYL_TURN_MS / super::art::VINYL_FRAMES as u32,
+    ))
+}
+
 /// Redraw often enough for smooth motion, but no more.
 fn frame_interval(app: &App, now: Instant) -> Duration {
     // Colour and cover fades get a smooth frame rate; the rest is calmer.
     let playing = app.playback.is_playing() && app.in_player();
-    if app.lyric_cursor.progress(now) < 1.0 || app.notice.as_ref().is_some_and(|n| n.fading(now)) {
+    if app.lyric_cursor.progress(now) < 1.0
+        || app.notice.as_ref().is_some_and(|n| n.fading(now))
+        || app.overlay_motion.is_animating(now)
+        || app.highlight.is_animating(now)
+        || app.panel_fade_level(now).is_some()
+        || (app.in_player() && app.playback.is_gliding(now))
+    {
         // Small areas: 60 frames a second costs the terminal little.
         Duration::from_millis(16)
     } else if app.accent.is_animating(now)
@@ -1679,16 +1887,19 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
     } else if app.look == Look::Wave && app.in_player() {
         // The bars, like cava: 60 frames a second, a small area to redraw.
         Duration::from_millis(16)
-    } else if playing && app.look == Look::Cassette {
+    } else if app.look == Look::Cassette && app.in_player() && app.spin.is_moving(now) {
         // The reels: smooth, and only the window changes.
         Duration::from_millis(33)
     } else if playing && app.look == Look::Aurora {
         // The sky drifts slowly; 15 frames a second is plenty.
         Duration::from_millis(66)
-    } else if playing && app.look == Look::Vinyl && app.logo_animated {
+    } else if app.look == Look::Vinyl
+        && app.in_player()
+        && app.logo_animated
+        && app.spin.is_moving(now)
+    {
         // One frame of the record per tick, 24 a second.
-        let frame = super::art::VINYL_TURN_MS / super::art::VINYL_FRAMES as u32;
-        Duration::from_millis(u64::from(frame))
+        vinyl_frame_time()
     } else if app.playback.is_playing() && app.overlay.is_none() {
         Duration::from_millis(100)
     } else {
@@ -2108,12 +2319,14 @@ mod tests {
         let mut app = connected();
         app.look = Look::Flow;
         let now = Instant::now();
+        // Reported a moment ago, so the bar's glide to it has finished.
+        let then = now - Duration::from_millis(300);
         app.on_engine(
             Event::Playback(PlaybackUpdate::Track(track("spotify:track:a"))),
-            now,
+            then,
         );
-        app.on_engine(Event::Playback(PlaybackUpdate::Playing), now);
-        app.on_engine(Event::Playback(PlaybackUpdate::Position(10_400)), now);
+        app.on_engine(Event::Playback(PlaybackUpdate::Playing), then);
+        app.on_engine(Event::Playback(PlaybackUpdate::Position(10_100)), then);
         app.fade_in = None;
         app.notice = None;
         app.lyrics = Lyrics::Synced(vec![(10_700, "line".into()), (20_000, "next".into())]);
@@ -2199,6 +2412,35 @@ mod tests {
         assert_eq!(cursor.progress(now + LYRIC_GLIDE), 1.0);
         cursor.follow(Some(40), now);
         assert_eq!(cursor.previous, None, "seeking far snaps");
+    }
+
+    #[test]
+    fn pop_ups_fade_in_and_out_and_the_highlight_glides() {
+        let mut app = connected();
+        let now = Instant::now();
+        press(&mut app, KeyCode::Char('d'));
+        app.sync_motion(now);
+        assert_eq!(app.overlay_motion.open_level(now), 0.0);
+        assert!(app.next_wake(now).is_some(), "animates while opening");
+        assert_eq!(app.overlay_motion.open_level(now + OVERLAY_OPEN), 1.0);
+        // The first row is highlighted at once; moving glides.
+        assert_eq!(app.highlight.weight(0, now), 1.0);
+        app.highlight.follow(Some(1), now);
+        assert_eq!(app.highlight.weight(1, now), 0.0);
+        assert_eq!(app.highlight.weight(0, now), 1.0);
+        assert_eq!(app.highlight.weight(1, now + HIGHLIGHT_GLIDE), 1.0);
+        assert_eq!(app.highlight.weight(0, now + HIGHLIGHT_GLIDE), 0.0);
+
+        app.on_terminal(
+            TermEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            now,
+        );
+        assert!(app.overlay.is_none());
+        assert!(app.overlay_motion.closing.is_some());
+        assert!(app.overlay_motion.close_level(now) > 0.9);
+        let later = now + OVERLAY_CLOSE;
+        app.sync_motion(later);
+        assert!(app.overlay_motion.closing.is_none());
     }
 
     #[test]

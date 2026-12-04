@@ -23,6 +23,8 @@ use crate::{
     },
 };
 
+/// Draw `overlay`. `live` is false for a pop-up fading away after it
+/// closed: its highlight stays put instead of following the (gone) list.
 pub fn draw(
     frame: &mut Frame,
     app: &App,
@@ -30,7 +32,20 @@ pub fn draw(
     theme: &Theme,
     area: Rect,
     now: Instant,
+    live: bool,
 ) {
+    // How highlighted row `i` is when `selected` is chosen: gliding from
+    // the last row, 0 to 1.
+    let glow = |i: usize, selected: usize| -> f32 {
+        if live && app.highlight.current == Some(selected) {
+            app.highlight.weight(i, now)
+        } else if i == selected {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let glow = &glow;
     let spin = widgets::spinner(now.duration_since(app.started).as_millis());
     let wide = widgets::centered(area, 84, area.height.saturating_sub(2).min(26));
     match overlay {
@@ -52,7 +67,7 @@ pub fn draw(
                 status(frame, theme, list, "No results. Try fewer words.");
             } else {
                 let items: Vec<&CatalogItem> = search.results.iter().collect();
-                draw_items(frame, theme, list, &items, search.selected);
+                draw_items(frame, theme, list, &items, search.selected, glow);
             }
             hints(
                 frame,
@@ -91,7 +106,7 @@ pub fn draw(
                     if items.is_empty() {
                         status(frame, theme, list, "No playlists match.");
                     } else {
-                        draw_items(frame, theme, list, &items, *selected);
+                        draw_items(frame, theme, list, &items, *selected, glow);
                     }
                 }
             }
@@ -136,7 +151,7 @@ pub fn draw(
                             ),
                             Span::styled(format!("  {}", d.kind), theme.fg(theme.muted)),
                         ]);
-                        selectable(theme, line, i == *selected, list.width)
+                        selectable(theme, line, glow(i, *selected), list.width)
                     })
                     .collect();
                 frame.render_widget(Paragraph::new(lines), widgets::inset(list, 0, 1));
@@ -185,7 +200,7 @@ pub fn draw(
             );
         }
         Overlay::Help => draw_help(frame, theme, area),
-        Overlay::Themes { selected, .. } => draw_themes(frame, app, theme, area, *selected),
+        Overlay::Themes { selected, .. } => draw_themes(frame, app, theme, area, *selected, glow),
     }
 }
 
@@ -291,6 +306,7 @@ fn draw_items(
     area: Rect,
     items: &[&CatalogItem],
     selected: usize,
+    glow: &dyn Fn(usize, usize) -> f32,
 ) {
     let height = area.height as usize;
     let width = area.width as usize;
@@ -323,24 +339,29 @@ fn draw_items(
                 Span::raw(" ".repeat(width.saturating_sub(used))),
                 Span::styled(time, theme.fg(theme.muted)),
             ]);
-            selectable(theme, line, i == selected, area.width)
+            selectable(theme, line, glow(i, selected), area.width)
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// Mark the selected row with a bar and a tinted background.
-fn selectable<'a>(theme: &Theme, line: Line<'a>, selected: bool, width: u16) -> Line<'a> {
+/// Mark the selected row with a bar and a tinted background. `weight`
+/// (0 to 1) is how selected it is, so the highlight can glide between
+/// rows: the tint and the bar fade rather than jump.
+fn selectable<'a>(theme: &Theme, line: Line<'a>, weight: f32, width: u16) -> Line<'a> {
+    let weight = weight.clamp(0.0, 1.0);
+    let bar = theme.surface.mix(theme.accent, weight);
     let mut spans = vec![Span::styled(
-        if selected { "▌ " } else { "  " },
-        theme.fg(theme.accent),
+        if weight > 0.02 { "▌ " } else { "  " },
+        theme.fg(bar),
     )];
     spans.extend(line.spans);
     let mut line = Line::from(spans);
-    if selected {
+    if weight > 0.02 {
         let pad = (width as usize).saturating_sub(line.width());
         line.spans.push(Span::raw(" ".repeat(pad)));
-        line = line.style(Style::new().bg(theme.surface.mix(theme.accent, 0.22).into()));
+        let tint = theme.surface.mix(theme.accent, 0.22 * weight);
+        line = line.style(Style::new().bg(tint.into()));
     }
     line
 }
@@ -385,7 +406,14 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
 }
 
 /// The theme picker, docked on the right so the player shows the preview.
-fn draw_themes(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: usize) {
+fn draw_themes(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    selected: usize,
+    glow: &dyn Fn(usize, usize) -> f32,
+) {
     // Three rows a theme, or two when the window is short.
     let per = if area.height >= Look::ALL.len() as u16 * 3 + 4 {
         3
@@ -404,7 +432,7 @@ fn draw_themes(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected
     let [list, hint] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
     let mut lines = vec![Line::default()];
     for (i, look) in Look::ALL.into_iter().enumerate() {
-        let chosen = i == selected;
+        let chosen = glow(i, selected);
         let marker = if look == app.look { "● " } else { "○ " };
         let name = Line::from(vec![
             Span::styled(marker, theme.fg(theme.accent)),
