@@ -4,12 +4,15 @@
 //! position is extrapolated from the clock so the progress bar moves
 //! smoothly. Small corrections from the server are ignored to avoid jitter.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::engine::{PlaybackUpdate, Repeat, TrackInfo, volume};
 
 /// Reported positions closer than this to the extrapolated one are ignored.
 const DRIFT_TOLERANCE_MS: i64 = 1200;
+/// A jump in position (a seek, or Spotify correcting us) glides the
+/// progress bar to the new spot over this long instead of teleporting.
+pub const SEEK_GLIDE: Duration = Duration::from_millis(260);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlayStatus {
@@ -30,6 +33,8 @@ pub struct Playback {
     pub repeat: Repeat,
     position_ms: u32,
     position_at: Instant,
+    /// Where the bar was shown when the position last jumped, and when.
+    glide: Option<(f64, Instant)>,
 }
 
 impl Default for Playback {
@@ -42,6 +47,7 @@ impl Default for Playback {
             repeat: Repeat::Off,
             position_ms: 0,
             position_at: Instant::now(),
+            glide: None,
         }
     }
 }
@@ -53,6 +59,7 @@ impl Playback {
             PlaybackUpdate::Track(track) => {
                 let changed = self.track.as_ref().map(|t| &t.uri) != Some(&track.uri);
                 if changed {
+                    self.glide = None;
                     self.anchor(0, now);
                 }
                 self.track = Some(track);
@@ -71,7 +78,7 @@ impl Playback {
             PlaybackUpdate::Position(ms) => {
                 let drift = i64::from(ms) - i64::from(self.position(now));
                 if !self.is_playing() || drift.abs() > DRIFT_TOLERANCE_MS {
-                    self.anchor(ms, now);
+                    self.jump(ms, now);
                 }
             }
             PlaybackUpdate::Modes { shuffle, repeat } => {
@@ -105,16 +112,63 @@ impl Playback {
         }
     }
 
+    /// Progress as the bar shows it: like [`Self::progress`], but easing
+    /// to a new spot after a jump instead of teleporting there.
+    pub fn shown_progress(&self, now: Instant) -> f64 {
+        let target = self.progress(now);
+        match self.glide {
+            Some((from, at)) => {
+                let t = now.saturating_duration_since(at).as_secs_f64() / SEEK_GLIDE.as_secs_f64();
+                if t >= 1.0 {
+                    target
+                } else {
+                    // Ease out (quintic): quick to leave, soft to land.
+                    let eased = 1.0 - (1.0 - t).powi(5);
+                    from + (target - from) * eased
+                }
+            }
+            None => target,
+        }
+    }
+
+    /// Whether the bar is gliding after a jump.
+    pub fn is_gliding(&self, now: Instant) -> bool {
+        self.glide
+            .is_some_and(|(_, at)| now.saturating_duration_since(at) < SEEK_GLIDE)
+    }
+
     /// Move to `ms` straight away, before Spotify confirms. Returns the
-    /// clamped position.
+    /// clamped position. The bar glides there.
     pub fn seek(&mut self, ms: i64, now: Instant) -> u32 {
+        let target = self.clamp_seek(ms);
+        self.jump(target, now);
+        target
+    }
+
+    /// Like [`Self::seek`], but the bar snaps (dragging it follows the
+    /// pointer exactly).
+    pub fn seek_snap(&mut self, ms: i64, now: Instant) -> u32 {
+        let target = self.clamp_seek(ms);
+        self.glide = None;
+        self.anchor(target, now);
+        target
+    }
+
+    fn clamp_seek(&self, ms: i64) -> u32 {
         let max = self
             .track
             .as_ref()
             .map_or(0, |t| t.duration_ms.saturating_sub(500));
-        let target = u32::try_from(ms.clamp(0, i64::from(max))).unwrap_or(0);
-        self.anchor(target, now);
-        target
+        u32::try_from(ms.clamp(0, i64::from(max))).unwrap_or(0)
+    }
+
+    /// Move the position, letting the bar glide from where it's shown.
+    fn jump(&mut self, ms: u32, now: Instant) {
+        let from = self.shown_progress(now);
+        self.anchor(ms, now);
+        // Too small to see: no glide, and no frames spent on one.
+        let visible = (from - self.progress(now)).abs() > 0.002;
+        self.glide = visible.then_some((from, now));
     }
 
     /// Flip play/pause straight away, before the engine confirms.
@@ -235,6 +289,22 @@ mod tests {
         p.apply(PlaybackUpdate::Playing, t0);
         p.toggle_optimistic(t0);
         assert_eq!(p.status, PlayStatus::Paused);
+    }
+
+    #[test]
+    fn seeking_glides_the_bar_and_dragging_snaps() {
+        let t0 = Instant::now();
+        let mut p = Playback::default();
+        p.apply(PlaybackUpdate::Track(track(100_000)), t0);
+        p.seek(50_000, t0);
+        assert!(p.is_gliding(t0));
+        assert!(p.shown_progress(t0) < 0.01);
+        let mid = p.shown_progress(t0 + SEEK_GLIDE / 2);
+        assert!(mid > 0.3 && mid < 0.5, "{mid}");
+        assert!((p.shown_progress(t0 + SEEK_GLIDE) - 0.5).abs() < 1e-9);
+        assert!(!p.is_gliding(t0 + SEEK_GLIDE));
+        p.seek_snap(10_000, t0 + SEEK_GLIDE);
+        assert!((p.shown_progress(t0 + SEEK_GLIDE) - 0.1).abs() < 1e-9);
     }
 
     #[test]

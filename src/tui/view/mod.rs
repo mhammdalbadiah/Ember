@@ -32,6 +32,9 @@ const MIN_HEIGHT: u16 = 12;
 const COMPACT_WIDTH: u16 = 24;
 
 pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
+    app.spin
+        .follow(app.in_player() && app.playback.is_playing(), now);
+    app.sync_motion(now);
     let theme = app.theme(now);
     let area = frame.area();
     frame.render_widget(Block::new().style(theme.background()), area);
@@ -77,10 +80,121 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
         fade_in(frame, &theme, body, t);
     }
     draw_footer(frame, app, &theme, footer);
-    if let Some(overlay) = &app.overlay {
-        overlay::draw(frame, app, overlay, &theme, body, now);
-    }
+    draw_overlay(frame, app, &theme, area, body, now);
     draw_notice(frame, app, &theme, body, now);
+}
+
+/// How much the player dims behind a pop-up, so the pop-up has focus.
+const SCRIM: f32 = 0.5;
+
+/// The pop-up, fading in over the dimmed player when it opens and away
+/// when it closes.
+fn draw_overlay(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, body: Rect, now: Instant) {
+    let (overlay, level, live) = match (&app.overlay, &app.overlay_motion.closing) {
+        (Some(o), _) => (o, app.overlay_motion.open_level(now), true),
+        (None, Some((o, _))) => (o, app.overlay_motion.close_level(now), false),
+        (None, None) => return,
+    };
+    if level <= 0.0 {
+        return;
+    }
+    // The theme picker sits beside a live preview: no dimming there.
+    if !matches!(overlay, super::app::Overlay::Themes { .. }) {
+        dim(frame, theme, area, SCRIM * level);
+    }
+    if level >= 1.0 {
+        overlay::draw(frame, app, overlay, theme, body, now, live);
+        return;
+    }
+    let before = frame.buffer_mut().clone();
+    overlay::draw(frame, app, overlay, theme, body, now, live);
+    blend(frame, &before, theme, body, level);
+}
+
+/// Whether a cell holds part of a picture (kitty placeholders or sixel),
+/// whose colours mustn't be touched.
+fn is_image(cell: &ratatui::buffer::Cell) -> bool {
+    cell.symbol().starts_with('\u{10EEEE}') || cell.symbol().starts_with('\x1b')
+}
+
+fn rgb(c: ratatui::style::Color) -> Option<Rgb> {
+    match c {
+        ratatui::style::Color::Rgb(r, g, b) => Some(Rgb(r, g, b)),
+        _ => None,
+    }
+}
+
+/// Dim everything in `area` towards the background by `amount`.
+fn dim(frame: &mut Frame, theme: &Theme, area: Rect, amount: f32) {
+    let base = theme.base();
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            if is_image(cell) {
+                continue;
+            }
+            if let Some(c) = rgb(cell.fg) {
+                cell.fg = c.mix(base, amount).into();
+            }
+            if let Some(c) = rgb(cell.bg) {
+                cell.bg = c.mix(base, amount * 0.6).into();
+            }
+        }
+    }
+}
+
+/// Cross-dissolve what was just drawn in `area` with what was there
+/// `before`: `level` 0 shows the old, 1 the new. Backgrounds blend
+/// straight; text fades out into the blended background, then the new text
+/// fades in from it, so no glyph ever pops.
+fn blend(
+    frame: &mut Frame,
+    before: &ratatui::buffer::Buffer,
+    theme: &Theme,
+    area: Rect,
+    level: f32,
+) {
+    let base = theme.base();
+    let buf = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let old = &before[(x, y)];
+            let cell = &mut buf[(x, y)];
+            if old == cell || is_image(cell) {
+                continue;
+            }
+            // Wide glyphs would spill into the next cell: show a space.
+            let narrow = unicode_width::UnicodeWidthStr::width(old.symbol()) == 1;
+            let (old_symbol, old_fg, old_bg, old_modifier) = if is_image(old) || !narrow {
+                (
+                    " ".to_owned(),
+                    base,
+                    base,
+                    ratatui::style::Modifier::empty(),
+                )
+            } else {
+                (
+                    old.symbol().to_owned(),
+                    rgb(old.fg).unwrap_or(theme.text),
+                    rgb(old.bg).unwrap_or(base),
+                    old.modifier,
+                )
+            };
+            let new_bg = rgb(cell.bg).unwrap_or(base);
+            let bg = old_bg.mix(new_bg, level);
+            if level < 0.5 {
+                let fg = old_fg.mix(bg, level * 2.0);
+                cell.set_symbol(&old_symbol);
+                cell.modifier = old_modifier;
+                cell.fg = fg.into();
+            } else {
+                let new_fg = rgb(cell.fg).unwrap_or(theme.text);
+                cell.fg = bg.mix(new_fg, (level - 0.5) * 2.0).into();
+            }
+            cell.bg = bg.into();
+        }
+    }
 }
 
 /// Fade `area` in: colours start near the plain background and ease to

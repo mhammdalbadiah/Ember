@@ -7,7 +7,7 @@ A fast, beautiful Spotify player for your terminal, written in Rust. Runs on
 
 ![Ember on Fedora in the Glass theme: the cover on the left, synced lyrics on the right, frosted panels in the album's teal](docs/screenshot-glass.png)
 
-**Jump to:** [Install](#install) · [Update](#update) · [First run](#first-run-your-own-client-id) · [Keys](#use) · [Themes](#themes) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
+**Jump to:** [Install](#install-step-by-step) · [First start](#first-start-connect-ember-to-spotify) · [Update](#update) · [Keys](#use) · [Themes](#themes) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
 
 - **Album art in the terminal.** Real pixels in kitty, WezTerm, Ghostty, foot,
   Konsole, iTerm2 and Windows Terminal (kitty, sixel or iTerm2 protocols);
@@ -74,34 +74,202 @@ Press `d` to move playback to your phone, a speaker, the Spotify app or
 Ember. To never play through Ember itself, start it with `ember --app` (or
 set `EMBER_SPEAKER=off`).
 
-## Requirements
+## Install (step by step)
 
-- **Spotify Premium.** Spotify only allows playback control for Premium
-  accounts.
-- **The Spotify app** on this computer or any of your devices, because
-  Spotify may not let Ember play by itself (see above). The install steps
-  below include it.
-- **Rust 1.88 or newer** to build Ember. The install steps below set it up.
-- **A terminal with true colour.** Any modern one works. For real-pixel
-  covers use Ghostty, kitty, WezTerm, foot or Konsole (see [Terminals](#terminals)).
-- **Your own Spotify client ID** (free, about two minutes, once). Ember walks
-  you through it on its first screen; see [First run](#first-run-your-own-client-id).
+New to the terminal? No problem. You'll copy a few lines into a terminal
+window and press Enter. It takes about 15 to 30 minutes, mostly waiting
+while things download. You only do this once.
 
-## Install
+**Before you start, you need:**
 
-Pick your system and paste the blocks in order. Each one is safe to run
-again.
+- **Spotify Premium.** Spotify only lets apps like Ember control music for
+  Premium accounts.
+- **An internet connection** and about 5 GB of free disk space (the build
+  tools are big).
+- **Your computer's password**, in case your system asks for it.
+
+**How it works:** a *terminal* is a window where you type commands instead
+of clicking. Each grey box below is one step. Click the copy button in the
+top-right corner of the box (or select the text and copy it), paste it into
+the terminal, and press **Enter**. Then wait until the terminal is ready
+for typing again before you do the next step.
+
+| | Paste in the terminal | Stop a command |
+|---|---|---|
+| Windows | `Ctrl` + `V` (or right-click) | `Ctrl` + `C` |
+| macOS | `Cmd` + `V` | `Ctrl` + `C` |
+| Fedora | `Ctrl` + `Shift` + `V` | `Ctrl` + `C` |
+
+Pick your system: [Windows](#windows) · [macOS](#macos) · [Fedora](#fedora)
+
+### Windows
+
+For Windows 10 and 11.
+
+**Step 1. Open the terminal.** Click **Start**, type `Terminal`, and click
+**Terminal** (on Windows 10 it may be called **Windows PowerShell**). Don't
+choose "Run as administrator"; a normal window is what you want.
+
+**Step 2. Install the tools Ember needs.** This installs Microsoft's build
+tools (Rust needs them to build programs), Rust (the language Ember is
+written in) and the Spotify app. Paste all four lines at once:
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
+winget install --id Spotify.Spotify -e --accept-source-agreements --accept-package-agreements
+winget install --id Microsoft.WindowsTerminal -e --accept-source-agreements --accept-package-agreements
+```
+
+- The first line is the slow one: **5 to 20 minutes**, with little to see.
+  Let it finish.
+- If Windows asks *"Do you want to allow this app to make changes to your
+  device?"*, click **Yes**.
+- If a line says the app is **already installed**, that's fine.
+- If it says `winget` is not recognized, see [Install problems](#install-problems).
+
+**Step 3. Close the terminal and open it again** (as in Step 1). This lets
+it find the tools you just installed. If Step 2 installed Windows Terminal
+on Windows 10, open **Terminal** from Start from now on.
+
+**Step 4. Build and install Ember.** This downloads Ember's code and builds
+it on your computer. It takes **5 to 15 minutes** and prints a lot of
+lines; that's normal.
+
+```powershell
+rustup default stable
+cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
+```
+
+✅ **It worked** when the last lines say **`Installed package ember`**
+(followed by the version). Any red `error:` at the end means it didn't; see
+[Install problems](#install-problems).
+
+**Step 5. Open the Spotify app once** from the Start menu and log in. Ember
+uses it to play music on many accounts (see [How Ember plays music](#how-ember-plays-music)).
+
+**Step 6. Start Ember:**
+
+```powershell
+ember
+```
+
+Now go to [First start: connect Ember to Spotify](#first-start-connect-ember-to-spotify).
+From now on, open Terminal and type `ember` whenever you want to use it.
+
+### macOS
+
+**Step 1. Open the terminal.** Press `Cmd` + `Space`, type `Terminal`, press
+**Enter**.
+
+**Step 2. Install Apple's developer tools.** Rust needs them to build
+programs.
+
+```sh
+xcode-select --install
+```
+
+A window pops up: click **Install**, accept, and wait until it says the
+software was installed (**5 to 15 minutes**). If the terminal instead says
+*"command line tools are already installed"*, that's fine; go on.
+
+**Step 3. Install Rust** (the language Ember is written in):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+```
+
+✅ It worked when you see **"Rust is installed now. Great!"**
+
+**Step 4. Build and install Ember.** It takes **5 to 15 minutes** and
+prints a lot of lines; that's normal.
+
+```sh
+cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
+```
+
+✅ **It worked** when the last lines say **`Installed package ember`**.
+
+**Step 5. Get the Spotify app** from <https://www.spotify.com/download/>,
+open it once and log in. Ember uses it to play music on many accounts.
+
+**Step 6. Start Ember:**
+
+```sh
+ember
+```
+
+Now go to [First start: connect Ember to Spotify](#first-start-connect-ember-to-spotify).
+From now on, open Terminal and type `ember` whenever you want to use it.
+
+<details>
+<summary>Using Nushell instead of the Mac's normal shell (zsh)?</summary>
+
+Steps 2, 3 (the `curl` line), 4 and 6 work as they are. Instead of the
+`source` line, run this once so Nushell finds `cargo` and `ember`:
+
+```nu
+"\n$env.PATH = ($env.PATH | prepend ($env.HOME | path join .cargo bin))\n" | save --append $nu.env-path
+$env.PATH = ($env.PATH | prepend ($env.HOME | path join .cargo bin))
+```
+
+</details>
 
 ### Fedora
 
-**1. Tools, sound headers and Rust.** Works in fish, Nushell, bash and zsh:
+**Step 1. Open the terminal.** Press the `Super` key (the Windows key),
+type `Terminal`, press **Enter**.
+
+**Step 2. Install the tools Ember needs.** This installs a C compiler, Git
+and the sound library Ember plays music through.
 
 ```sh
 sudo dnf install -y gcc git pkgconf-pkg-config alsa-lib-devel
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
-**2. Put `cargo` on your `PATH`** (once). Pick your shell:
+It asks for **your password**. While you type it, nothing appears on the
+screen; that's normal. Type it and press **Enter**.
+
+**Step 3. Install Rust** (the language Ember is written in):
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+```
+
+✅ It worked when you see **"Rust is installed now. Great!"**
+
+**Step 4. Build and install Ember.** It takes **5 to 15 minutes** and
+prints a lot of lines; that's normal.
+
+```sh
+cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
+```
+
+✅ **It worked** when the last lines say **`Installed package ember`**.
+
+**Step 5. Install the Spotify app**, then open it once from your apps and
+log in. Ember uses it to play music on many accounts.
+
+```sh
+flatpak install -y flathub com.spotify.Client
+```
+
+**Step 6. Start Ember:**
+
+```sh
+ember
+```
+
+Now go to [First start: connect Ember to Spotify](#first-start-connect-ember-to-spotify).
+From now on, open Terminal and type `ember` whenever you want to use it.
+
+<details>
+<summary>Using fish or Nushell instead of Fedora's normal shell (bash)?</summary>
+
+Steps 2, 3 (the `curl` line), 4, 5 and 6 work as they are. Instead of the
+`source` line, run this once so your shell finds `cargo` and `ember`:
 
 ```fish
 # fish
@@ -114,124 +282,80 @@ fish_add_path ~/.cargo/bin
 $env.PATH = ($env.PATH | prepend ($env.HOME | path join .cargo bin))
 ```
 
-```sh
-# bash or zsh
-source "$HOME/.cargo/env"
-```
+</details>
 
-**3. Ember and the Spotify app:**
+### Install problems
 
-```sh
-cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
-flatpak install -y flathub com.spotify.Client
-ember
-```
+| What you see | What to do |
+|---|---|
+| `ember` or `cargo` *is not recognized* / *command not found* | Close the terminal and open a new one, then try again. On Fedora or macOS, also run `source "$HOME/.cargo/env"`. |
+| Windows: `winget` *is not recognized* | Open the **Microsoft Store**, search for **App Installer**, click **Update** (or **Get**), then go back to Step 1. |
+| Windows: `linker 'link.exe' not found` | The build tools didn't finish installing. Run the first line of Step 2 again, wait until it's done, open a new terminal, and repeat Step 4. |
+| Fedora: an error mentioning `alsa` or `pkg-config` | Run Step 2 again, then Step 4. |
+| macOS: `xcrun: error: invalid active developer path` | Run Step 2 again (`xcode-select --install`), then Step 4. |
+| `failed to fetch` or `network` errors | Check your internet connection and run the same step again. |
+| Something else went wrong in Step 4 | Run Step 4 again; it continues where it stopped. If it still fails, [open an issue](https://github.com/mhammdalbadiah/Ember/issues) and paste the last 20 lines. |
 
-`alsa-lib-devel` is what Ember's built-in player needs to make sound (on
-Fedora, ALSA plays through PipeWire). Wave's bars use `parec` or
-`pw-record`, which Fedora already has.
+## First start: connect Ember to Spotify
 
-### macOS
+Spotify asks every app to have its own "client ID", a kind of name tag. You
+make a free one for yourself, **once**, in about two minutes. Ember shows
+these same steps on its first screen.
 
-**1. Apple's command line tools and Rust.** In zsh (the default shell):
+1. In Ember, press `o`. Your browser opens the Spotify developer dashboard.
+   Log in with your normal Spotify account (accept the developer terms if
+   asked).
+2. Click **Create app** and fill in:
+   - **App name:** `Ember`
+   - **App description:** `My music player` (anything works)
+   - **Redirect URI:** go back to Ember, press `c` to copy it, paste it into
+     this box and click **Add**. It must be exactly
+     `http://127.0.0.1:5588/login`.
+   - Tick **Web API**, tick that you agree to the terms, and click **Save**.
+3. On your new app's page, click **Settings** and copy the **Client ID**
+   (a long mix of letters and numbers).
+4. Go back to Ember, press `i`, paste the Client ID (`Ctrl` + `V` on
+   Windows, `Cmd` + `V` on macOS, `Ctrl` + `Shift` + `V` on Fedora) and press
+   **Enter**.
+5. Press **Enter** to sign in. Your browser opens Spotify's page: click
+   **Agree**, then come back to the terminal.
 
-```sh
-xcode-select --install
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-source "$HOME/.cargo/env"
-```
+That's it. Ember remembers you, so next time `ember` goes straight to your
+music. Press `?` in Ember to see all the keys.
 
-If `xcode-select` says the tools are already installed, that's fine; carry
-on. In Nushell, run the `curl` line as it is, then add `cargo` to your
-`PATH` once:
+If Ember later says Spotify **refused this account**, open your app on the
+dashboard, go to **User Management**, add the email of your Spotify account,
+and press `r` in Ember.
 
-```nu
-"\n$env.PATH = ($env.PATH | prepend ($env.HOME | path join .cargo bin))\n" | save --append $nu.env-path
-$env.PATH = ($env.PATH | prepend ($env.HOME | path join .cargo bin))
-```
-
-**2. Ember:**
-
-```sh
-cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
-ember
-```
-
-**3. The Spotify app:** download it from <https://www.spotify.com/download/>
-(or `brew install --cask spotify` if you use Homebrew).
-
-### Windows
-
-Windows 10 or 11. Use **Windows Terminal** (built into Windows 11; on
-Windows 10 get it with `winget install --id Microsoft.WindowsTerminal`) and
-**PowerShell** in it.
-
-**1. Build tools, Rust and the Spotify app.** Paste in a normal (not
-administrator) PowerShell. The build tools are a large download and take a
-few minutes; accept any Windows prompts:
-
-```powershell
-winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-winget install --id Rustlang.Rustup -e
-winget install --id Spotify.Spotify -e
-```
-
-**2. Close Windows Terminal and open it again** (so `cargo` is found), then:
-
-```powershell
-rustup default stable
-cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
-ember
-```
-
-Good to know on Windows:
-
-- **Covers** are drawn with half blocks by default. Windows Terminal 1.22 or
-  newer can show real pixels: run `ember --images sixel` (check your version
-  in Windows Terminal's Settings, About). WezTerm shows real pixels on its own.
-- **Pasting a Spotify link:** press `o` first, then `ctrl+v`. (Windows
-  delivers a paste as typed keys, so pasting straight into the player would
-  press its shortcuts.)
-- **Wave's bars** hear what your computer plays (WASAPI loopback), just like
-  on Linux.
-- **Sign-in** listens only on `127.0.0.1:5588`, so Windows Firewall doesn't
-  ask about it.
+There's no client secret and Ember never sees your password. More details:
+[docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md). (Advanced: you can also set
+the ID with the `EMBER_SPOTIFY_CLIENT_ID` environment variable.)
 
 ## Update
 
-The same command on every system and shell:
+To get the newest Ember, open the terminal and run the same command as in
+Step 4 (works on every system):
 
 ```sh
 cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
 ember --version
 ```
 
-The welcome screen shows the version in its top-right corner too. Your
-sign-in, client ID and theme are kept.
+The second line shows the version you now have (Ember's welcome screen
+shows it in the top-right corner too). Your sign-in, client ID and theme
+are kept.
 
-## First run: your own client ID
+## Good to know on Windows
 
-Spotify needs every app to have a client ID. Ember's first screen walks you
-through making your own (free, about two minutes, once):
-
-1. Press `o` to open the Spotify developer dashboard and create an app.
-2. Press `c` to copy the redirect URI (`http://127.0.0.1:5588/login`) and
-   paste it into the app's settings. Tick **Web API**.
-3. Copy the app's **Client ID**, press `i` in Ember and paste it.
-4. Press `enter` to sign in. Your browser opens on Spotify's page; approve
-   Ember and switch back. You stay signed in between launches.
-
-Doing it by hand instead: on <https://developer.spotify.com/dashboard>,
-**Create app**, any name and description, redirect URI exactly
-`http://127.0.0.1:5588/login` (not `localhost`), tick **Web API**, save.
-Copy the **Client ID**. If Spotify later says it refused your account, open
-the app's **User Management** and add the email of your Spotify account.
-You can also set the ID in the environment instead of typing it in Ember:
-`EMBER_SPOTIFY_CLIENT_ID=<id> ember` (PowerShell:
-`$env:EMBER_SPOTIFY_CLIENT_ID = "<id>"; ember`).
-
-There's no client secret and Ember never sees your password. Step-by-step
-details: [docs/SPOTIFY_SETUP.md](docs/SPOTIFY_SETUP.md).
+- **Album covers** are drawn with coloured blocks. For sharp, real-pixel
+  covers start Ember with `ember --images sixel` (needs Windows Terminal 1.22
+  or newer; check in Terminal's Settings, About).
+- **To play a Spotify link,** press `o` first, then paste it. (Windows sends
+  a paste as typed keys, so pasting straight into the player would press
+  its shortcuts.)
+- **Wave's bars** move with the real music, like on Linux.
+- **Signing in** only uses your own computer (`127.0.0.1`), so Windows
+  Firewall doesn't ask about it.
 
 ## Use
 
@@ -391,10 +515,7 @@ $env:RUST_LOG = "ember=debug"; ember; Remove-Item Env:RUST_LOG
 
 | You see | What to do |
 |---|---|
-| `ember: command not found` / not recognized | `cargo` isn't on your `PATH` yet. Fedora/macOS: do the "Put `cargo` on your `PATH`" step, then open a new terminal. Windows: close and reopen Windows Terminal. |
-| Build fails with `alsa` / `alsa-sys` (Fedora) | `sudo dnf install -y alsa-lib-devel pkgconf-pkg-config`, then run the install command again. |
-| Build fails with `link.exe not found` (Windows) | The C++ build tools are missing. Run the `Microsoft.VisualStudio.2022.BuildTools` line from the Windows install again, reopen the terminal, try again. |
-| Still the old version after updating | Use the exact update command above; it needs `--branch main` and `--force`. |
+| Still the old version after updating | Use the exact command from [Update](#update); it needs `--branch main` and `--force`. |
 | Spotify won't let Ember play songs itself | Spotify blocks built-in players for many accounts; Ember uses the Spotify app instead. Nothing to fix on your side. |
 | Couldn't find the Spotify app | Install it (see your system above), open it once and sign in, then press play again. |
 | Needs Spotify Premium | Spotify only allows playback control for Premium accounts. |
