@@ -36,6 +36,11 @@ use crate::{
 // ends, so a calm pace costs nothing visible.
 const POLL_PLAYING: Duration = Duration::from_secs(2);
 const POLL_IDLE: Duration = Duration::from_secs(5);
+/// Once nothing has played for [`IDLE_AFTER`], poll this slowly. Pressing a
+/// key still checks at once, so this only delays noticing music started
+/// elsewhere (a phone), and it spares the client ID's quota.
+const POLL_ASLEEP: Duration = Duration::from_secs(30);
+const IDLE_AFTER: Duration = Duration::from_secs(60);
 const DEVICE_REFRESH: Duration = Duration::from_secs(30);
 /// Check the result of a command this soon after it succeeds.
 const CONFIRM_DELAY: Duration = Duration::from_millis(300);
@@ -251,6 +256,8 @@ pub struct Engine {
     volume: Throttle<u8>,
     seek: Throttle<u32>,
     skip: Option<SkipWait>,
+    /// Since when nothing has been playing.
+    idle_since: Option<Instant>,
 
     /// Ember's own speaker, while it runs.
     speaker: Option<Speaker>,
@@ -364,6 +371,7 @@ impl Engine {
             volume: Throttle::default(),
             seek: Throttle::default(),
             skip: None,
+            idle_since: None,
             speaker: None,
             speaker_state: watch::Sender::new(SpeakerState::Off),
             speaker_generation: 0,
@@ -424,6 +432,8 @@ impl Engine {
 
     async fn handle_command(&mut self, command: Command) {
         log::debug!("command: {command:?}");
+        // The user is here: poll at the normal pace again.
+        self.idle_since = None;
         match command {
             Command::SignIn => self.start_sign_in(),
             Command::CancelSignIn => {
@@ -1079,8 +1089,17 @@ impl Engine {
                 }
                 let remaining = state.as_ref().and_then(remaining_ms);
                 self.apply_state(state);
+                let now = Instant::now();
+                let idle_for = if self.snapshot.is_playing {
+                    self.idle_since = None;
+                    Duration::ZERO
+                } else {
+                    now - *self.idle_since.get_or_insert(now)
+                };
                 let mut interval = if self.snapshot.is_playing {
                     POLL_PLAYING
+                } else if idle_for >= IDLE_AFTER {
+                    POLL_ASLEEP
                 } else {
                     POLL_IDLE
                 };
