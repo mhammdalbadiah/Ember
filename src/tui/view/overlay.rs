@@ -71,6 +71,15 @@ pub fn draw(
             let [input, _, list, hint] = sections(inner);
             draw_input(frame, theme, input, filter, "Filter playlists");
             match &app.playlists {
+                None if app.playlists_error.is_some() => status(
+                    frame,
+                    theme,
+                    list,
+                    &format!(
+                        "Couldn't load your playlists. {} Press esc and l to try again.",
+                        app.playlists_error.as_deref().unwrap_or_default()
+                    ),
+                ),
                 None => status(
                     frame,
                     theme,

@@ -554,7 +554,16 @@ impl Engine {
                     duration_ms: None,
                 });
                 self.query(move |api| async move {
-                    let playlists = api.playlists().await?;
+                    let playlists = match api.playlists().await {
+                        Ok(playlists) => playlists,
+                        Err(ApiError::SignInRequired) => return Err(ApiError::SignInRequired),
+                        // Shown in the library, which would otherwise keep
+                        // saying "Loading".
+                        Err(e) => {
+                            log::warn!("loading playlists failed: {e}");
+                            return Ok(Event::PlaylistsFailed(e.user_message()));
+                        }
+                    };
                     let items = liked
                         .into_iter()
                         .chain(playlists.iter().map(|p| p.catalog_item()))
