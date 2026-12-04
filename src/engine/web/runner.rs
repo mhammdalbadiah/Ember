@@ -1212,7 +1212,10 @@ impl Engine {
             },
         );
         if self.speaker.is_some() {
+            log::info!("speaker: starting");
             self.set_speaker_state(SpeakerState::Starting);
+        } else {
+            log::info!("speaker: not built in (built with --no-default-features)");
         }
     }
 
@@ -1258,8 +1261,10 @@ impl Engine {
                 // The task has ended already.
                 self.speaker = None;
                 self.speaker_device = None;
-                self.set_speaker_state(SpeakerState::Off);
                 if self.speaker_restarts < SPEAKER_MAX_RESTARTS {
+                    // Still on its way: a play pressed now waits for it
+                    // rather than opening the Spotify app.
+                    self.set_speaker_state(SpeakerState::Starting);
                     let delay = backoff(self.speaker_restarts);
                     self.speaker_restarts += 1;
                     self.speaker_restart_at = Some(Instant::now() + delay);
@@ -1267,6 +1272,7 @@ impl Engine {
                         self.notice("Ember's player lost its connection. Reconnecting…");
                     }
                 } else {
+                    self.set_speaker_state(SpeakerState::Off);
                     self.notice(
                         "Ember's player keeps losing its connection, so Ember plays through \
                          the Spotify app for now.",
@@ -1345,7 +1351,14 @@ async fn find_or_open_device(
         )
         .await;
     }
-    let ready = *speaker.borrow() == SpeakerState::Ready;
+    let state = *speaker.borrow();
+    let ready = state == SpeakerState::Ready;
+    if state == SpeakerState::Starting {
+        log::info!("Ember's speaker still isn't ready; using another device");
+        let _ = events.send(Event::Notice(
+            "Ember's player is still connecting, so this plays through the Spotify app.".into(),
+        ));
+    }
 
     let mut devices = api.devices().await?;
     if ready {
