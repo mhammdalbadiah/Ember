@@ -109,6 +109,9 @@ struct Inner {
     http: reqwest::Client,
     endpoints: Endpoints,
     tokens: Mutex<TokenSet>,
+    /// After a 429, no request goes out before this. Asking again while
+    /// Spotify says wait only makes the wait longer.
+    cooldown_until: std::sync::Mutex<Option<std::time::Instant>>,
     /// Where refreshed tokens are saved. `None` in tests.
     token_path: Option<PathBuf>,
 }
@@ -125,6 +128,7 @@ impl Api {
                 http,
                 endpoints,
                 tokens: Mutex::new(tokens),
+                cooldown_until: std::sync::Mutex::new(None),
                 token_path,
             }),
         }
@@ -302,6 +306,10 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> Result<Option<String>, ApiError> {
+        if let Some(left) = self.cooldown_left() {
+            log::debug!("holding {method} {path} for {left:?} (rate limited)");
+            return Err(ApiError::RateLimited(left));
+        }
         let mut token = self.access_token().await?;
         for attempt in 0..2 {
             let url = format!("{}{path}", self.inner.endpoints.api_base);
@@ -330,9 +338,12 @@ impl Api {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.trim().parse::<u64>().ok())
                     .unwrap_or(5);
-                return Err(ApiError::RateLimited(Duration::from_secs(
-                    secs.clamp(1, 120),
-                )));
+                log::warn!("{method} {path}: rate limited, Spotify says wait {secs} s");
+                let wait = Duration::from_secs(secs.clamp(1, 120));
+                if let Ok(mut until) = self.inner.cooldown_until.lock() {
+                    *until = Some(std::time::Instant::now() + wait);
+                }
+                return Err(ApiError::RateLimited(wait));
             }
             let text = response.text().await?;
             if status.is_success() {
@@ -341,6 +352,15 @@ impl Api {
             return Err(classify(status, &text));
         }
         Err(ApiError::SignInRequired)
+    }
+
+    /// Time left before requests may go out again after a 429.
+    fn cooldown_left(&self) -> Option<Duration> {
+        let until = (*self.inner.cooldown_until.lock().ok()?)?;
+        until
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|left| !left.is_zero())
+            .map(|left| left.max(Duration::from_secs(1)))
     }
 
     /// A valid access token, refreshing first if it's about to expire.

@@ -191,6 +191,11 @@ async fn rejected_refresh_means_sign_in_again() {
     );
 }
 
+/// A fresh client, as after the rate-limit wait is over.
+fn api_after_wait(base: &str) -> Api {
+    api(base, "a", 3600)
+}
+
 #[tokio::test]
 async fn maps_player_errors() {
     let (base, seen) = serve(Arc::new(|req: &Seen| {
@@ -214,6 +219,14 @@ async fn maps_player_errors() {
         api.next(None).await,
         Err(ApiError::RateLimited(Duration::from_secs(7)))
     );
+    // While Spotify says wait, nothing else goes out.
+    assert!(matches!(
+        api.set_volume(150, Some("dev 1")).await,
+        Err(ApiError::RateLimited(_))
+    ));
+    assert_eq!(seen.lock().unwrap().len(), 2, "held back during the wait");
+
+    let api = api_after_wait(&base);
     assert_eq!(api.set_volume(150, Some("dev 1")).await, Ok(()));
     api.play(
         &PlayTarget::Tracks(vec!["spotify:track:t".into()]),
