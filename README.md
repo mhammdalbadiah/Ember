@@ -426,6 +426,58 @@ output) and the bars show the real spectrum. Nothing is recorded or sent
 anywhere. When Ember can't hear the song (macOS, or Spotify playing on
 another device) the bars follow a lively pattern on a steady beat instead. `--bars pattern` always uses the pattern.
 
+## Show what you play on Discord
+
+While Ember plays, your Discord profile can show **Listening to Ember** with
+the song, the artist, the album cover (Ember's logo sits in its corner) and
+a time bar. Friends get a **Play on Spotify** button. Ember talks to the
+Discord app on your computer directly, so this uses no Spotify requests, and
+when Discord isn't open Ember simply carries on and connects once it is.
+
+It takes one Discord "application", which gives the status its name and
+icon. Setting it up takes about two minutes, once:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
+   and sign in with your Discord account.
+2. Click **New Application**, name it **Ember** (Discord shows this name:
+   "Listening to Ember"), tick the box and click **Create**.
+3. Optional but nicer: on **General Information**, click the **App Icon**
+   and pick [`assets/logo/png/ember-512.png`](assets/logo/png/ember-512.png)
+   (download it first). Then click **Save Changes**.
+4. Still on **General Information**, click **Copy** under **Application ID**.
+5. In a terminal, run (the same in fish, Nushell, zsh, bash and PowerShell):
+
+   ```sh
+   ember discord 1234567890123456789   # paste your Application ID
+   ```
+
+6. Start Ember with Discord open, and play something.
+
+Nothing has to be uploaded under **Rich Presence → Art Assets**: the cover
+comes straight from Spotify and the logo from this repository.
+
+| | |
+|---|---|
+| `ember discord` | is it on? Prints these steps when it's off |
+| `ember discord off` | stop showing songs (`ember discord <id>` turns it back on) |
+| `ember --no-discord` | don't show songs for this run only |
+| `EMBER_DISCORD` | `off` or an application ID; wins over the saved setting |
+
+Good to know, per system:
+
+- **Fedora**: works with the Discord RPM, the Flatpak (`com.discordapp.Discord`)
+  and the Snap. Vesktop works once its Rich Presence (arRPC) setting is on.
+- **macOS**: works with the Discord app from discord.com.
+- **Windows**: works with the Discord app, including Discord PTB and Canary.
+- In Discord, **User Settings → Activity Privacy → Share your detected
+  activities with others** must be on, or only you see the status.
+- If Spotify is also linked to your Discord account (**User Settings →
+  Connections → Spotify**, "Display Spotify as your status"), Discord may
+  show the song twice: once from Spotify and once from Ember. Turn that
+  switch off to see only Ember's.
+- Pausing clears the status, like Spotify's own. A web-browser Discord
+  can't be reached by any app, so use the desktop app.
+
 ## Terminals
 
 | Terminal | Covers | Notes |
@@ -457,6 +509,7 @@ ember repeat [off|all|one]
 ember like | unlike     # the song playing now
 ember devices
 ember login | logout
+ember discord [<id>|off] # show the song on Discord (see above)
 ```
 
 These make good keyboard shortcuts, for example in GNOME Settings, Keyboard,
@@ -526,6 +579,7 @@ $env:RUST_LOG = "ember=debug"; ember; Remove-Item Env:RUST_LOG
 | Ember couldn't open your speakers or headphones | Plug in or pick an audio output. Ember tries again in 30 seconds and uses the Spotify app meanwhile. |
 | Can't reach Spotify | Check your connection. Ember reconnects automatically. |
 | Covers look blocky | Your terminal shows half blocks. Try Ghostty, kitty, WezTerm or foot; on Windows, update Windows Terminal to 1.22+. If your terminal supports sixel but isn't detected, try `ember --images sixel`. |
+| Discord doesn't show the song | Run `ember discord` to check it's on. Open the Discord desktop app (not the browser), check **Activity Privacy**, and give Ember up to 20 seconds to find Discord after it opens. |
 | Something else is stuck | Sign out and in again: `ember logout`, then `ember`. |
 
 ## Uninstall
@@ -558,6 +612,7 @@ src/
   cli.rs             clap commands; one-shot commands use the Web API directly
   config.rs          defaults and platform paths (no config file needed)
   logging.rs         log file + panic logging (never the terminal)
+  presence.rs        Discord status over the local Discord socket (own thread)
   auth/              browser sign-in: OAuth 2.0 authorization code + PKCE
   engine/            background engine (own Tokio runtime and thread)
     mod.rs           Command/Event API between the player and the engine

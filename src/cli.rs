@@ -82,6 +82,9 @@ pub struct Cli {
     /// Same as EMBER_SPEAKER=off.
     #[arg(long, global = true)]
     pub app: bool,
+    /// Don't show the playing song on your Discord profile for this run.
+    #[arg(long, global = true)]
+    pub no_discord: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -131,6 +134,10 @@ pub enum Cmd {
     Login,
     /// Forget the saved sign-in.
     Logout,
+    /// Show the playing song on your Discord profile: `ember discord <id>`
+    /// with your Discord application ID, `ember discord off` to stop, or
+    /// just `ember discord` for the steps.
+    Discord { setting: Option<String> },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -152,6 +159,9 @@ pub fn main(mut config: AppConfig) -> ExitCode {
     let cli = Cli::parse();
     if cli.app {
         config.speaker = false;
+    }
+    if cli.no_discord {
+        config.discord_app_id = None;
     }
     // Logs go to a file only: writing to the terminal would garble the player.
     let log_file = crate::logging::init(&config.paths.log_dir, cli.command.is_none());
@@ -247,6 +257,7 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
 
     match command {
         Cmd::Login => return login(&config, &http).await,
+        Cmd::Discord { setting } => return discord(&config, setting.as_deref()),
         Cmd::Logout => {
             token::delete(&config.paths.token_file()).await;
             println!("Signed out.");
@@ -315,8 +326,73 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
             }
             Ok(())
         }
-        Cmd::Login | Cmd::Logout => unreachable!("handled above"),
+        Cmd::Login | Cmd::Logout | Cmd::Discord { .. } => unreachable!("handled above"),
     }
+}
+
+/// `ember discord`: show, save or turn off the Discord status setting.
+fn discord(config: &AppConfig, setting: Option<&str>) -> Result {
+    use crate::config::{DISCORD_ENV, DISCORD_PORTAL_URL, DiscordSetting};
+    let file = config.paths.discord_file();
+    let Some(setting) = setting else {
+        match &config.discord_app_id {
+            Some(id) => println!(
+                "Discord status is on (application {id}).\n\
+                 While Ember plays, your Discord profile shows the song, the artist,\n\
+                 the cover and a time bar. Discord must be open on this computer.\n\
+                 Turn it off with `ember discord off`."
+            ),
+            None => println!(
+                "Discord status is off. To show what you play on your Discord profile:\n\n\
+                 1. Open {DISCORD_PORTAL_URL} and sign in.\n\
+                 2. Click \"New Application\", name it Ember, and create it.\n\
+                    \x20  (The name is what Discord shows: \"Listening to Ember\".)\n\
+                 3. Optional: on \"General Information\", set the App Icon to Ember's\n\
+                    \x20  logo (assets/logo/png/ember-512.png in the Ember repository).\n\
+                 4. Copy the Application ID from \"General Information\".\n\
+                 5. Run: ember discord <APPLICATION ID>\n\n\
+                 Then start Ember with Discord open. Covers and Ember's logo need no upload."
+            ),
+        }
+        return Ok(());
+    };
+    let parsed = match setting.trim().to_ascii_lowercase().as_str() {
+        "on" => {
+            return Err(Failure::Message(
+                "Give your Discord application ID: `ember discord <id>`. Run `ember discord` for the steps.".into(),
+            ));
+        }
+        _ => DiscordSetting::parse(setting),
+    };
+    let saved = match parsed {
+        Some(DiscordSetting::Off) => "off".to_owned(),
+        Some(DiscordSetting::App(id)) => id,
+        None => {
+            return Err(Failure::Message(format!(
+                "'{}' isn't a Discord application ID (17 to 20 digits, from \"General Information\" in {DISCORD_PORTAL_URL}).",
+                setting.trim()
+            )));
+        }
+    };
+    std::fs::create_dir_all(&config.paths.data_dir)
+        .and_then(|()| std::fs::write(&file, &saved))
+        .map_err(|e| {
+            Failure::Message(format!(
+                "Could not save the setting to {}: {e}",
+                file.display()
+            ))
+        })?;
+    if saved == "off" {
+        println!("Discord status is off.");
+    } else {
+        println!(
+            "Saved. While Ember plays, Discord shows the song (Discord must be open on this computer)."
+        );
+    }
+    if std::env::var(DISCORD_ENV).is_ok_and(|v| !v.trim().is_empty()) {
+        println!("Note: {DISCORD_ENV} is set and wins over this setting.");
+    }
+    Ok(())
 }
 
 async fn like(api: &Api, liked: bool) -> Result {

@@ -1,6 +1,6 @@
 [package]
 name = "ember"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, beautiful Spotify client for your terminal"
@@ -36,6 +36,9 @@ unicode-bidi = "0.3.18"
 ar-reshaper = "1.5.0"
 # Compressed kitty images for the animated theme art (see src/tui/kitty.rs)
 flate2 = "1"
+
+# Discord status over the local Discord socket (see src/presence.rs)
+discord-rich-presence = "1.1"
 
 # Command line
 clap = { version = "4", features = ["derive", "env"] }

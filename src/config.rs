@@ -43,6 +43,43 @@ fn is_off(value: &str) -> bool {
     )
 }
 
+/// Discord status: an application ID to show Ember with, or `off`.
+/// Wins over the setting saved by `ember discord`.
+pub const DISCORD_ENV: &str = "EMBER_DISCORD";
+
+/// The Discord application Ember's status shows as when none is set. Empty
+/// until Ember has a shared one; then `ember discord <id>` is only needed
+/// to use a different app.
+pub const DEFAULT_DISCORD_APP_ID: &str = "";
+
+/// Where to create a Discord application for the status.
+pub const DISCORD_PORTAL_URL: &str = "https://discord.com/developers/applications";
+
+/// Discord application IDs are snowflakes: 17 to 20 digits.
+pub fn is_valid_discord_app_id(id: &str) -> bool {
+    (17..=20).contains(&id.len()) && id.chars().all(|c| c.is_ascii_digit())
+}
+
+/// What a Discord setting (saved or from the environment) says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscordSetting {
+    Off,
+    App(String),
+}
+
+impl DiscordSetting {
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        if is_off(value) {
+            Some(Self::Off)
+        } else if is_valid_discord_app_id(value) {
+            Some(Self::App(value.to_owned()))
+        } else {
+            None
+        }
+    }
+}
+
 /// Name shown for Ember in the "Connect to a device" list of other Spotify apps.
 pub const DEVICE_NAME: &str = "Ember";
 
@@ -101,6 +138,11 @@ impl AppPaths {
         self.data_dir.join("theme")
     }
 
+    /// The Discord status setting from `ember discord`.
+    pub fn discord_file(&self) -> PathBuf {
+        self.data_dir.join("discord")
+    }
+
     pub fn credentials_file(&self) -> PathBuf {
         // librespot's cache writes `credentials.json` inside the data dir.
         self.data_dir.join("credentials.json")
@@ -117,6 +159,9 @@ pub struct AppConfig {
     /// Play through Ember's own speaker when Spotify allows it. Off with
     /// `--app` or `EMBER_SPEAKER=off`: then only the Spotify app plays.
     pub speaker: bool,
+    /// The Discord application to show the playing song with, if any. Off
+    /// with `--no-discord`, `EMBER_DISCORD=off` or `ember discord off`.
+    pub discord_app_id: Option<String>,
 }
 
 impl AppConfig {
@@ -124,13 +169,14 @@ impl AppConfig {
     pub fn load() -> Self {
         let paths = AppPaths::resolve();
         let saved = std::fs::read_to_string(paths.client_id_file()).ok();
+        let saved_discord = std::fs::read_to_string(paths.discord_file()).ok();
         Self::from_lookup(
             |key| {
-                let env = std::env::var(key).ok();
-                if key == CLIENT_ID_ENV {
-                    env.or_else(|| saved.clone())
-                } else {
-                    env
+                let env = std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+                match key {
+                    CLIENT_ID_ENV => env.or_else(|| saved.clone()),
+                    DISCORD_ENV => env.or_else(|| saved_discord.clone()),
+                    _ => env,
                 }
             },
             paths,
@@ -155,11 +201,29 @@ impl AppConfig {
             audio_cache_limit: AUDIO_CACHE_LIMIT_BYTES,
             paths,
             speaker: !lookup(SPEAKER_ENV).is_some_and(|v| is_off(&v)),
+            discord_app_id: discord_app_id(lookup(DISCORD_ENV).as_deref()),
         }
     }
 
     pub fn uses_custom_client_id(&self) -> bool {
         self.client_id != DEFAULT_CLIENT_ID
+    }
+}
+
+/// The Discord application to use, from the setting or the default.
+fn discord_app_id(setting: Option<&str>) -> Option<String> {
+    let default = || Some(DEFAULT_DISCORD_APP_ID.to_owned()).filter(|id| !id.is_empty());
+    match setting.map(|v| (v, DiscordSetting::parse(v))) {
+        None => default(),
+        Some((_, Some(DiscordSetting::Off))) => None,
+        Some((_, Some(DiscordSetting::App(id)))) => Some(id),
+        Some((value, None)) => {
+            log::warn!(
+                "Ignoring Discord setting '{}': not an application ID",
+                value.trim()
+            );
+            default()
+        }
     }
 }
 
@@ -214,6 +278,28 @@ mod tests {
         }
         let on = AppConfig::from_lookup(|key| (key == SPEAKER_ENV).then(|| "on".into()), paths());
         assert!(on.speaker);
+    }
+
+    #[test]
+    fn discord_setting() {
+        let with = |v: &'static str| {
+            AppConfig::from_lookup(
+                move |key| (key == DISCORD_ENV).then(|| v.to_owned()),
+                paths(),
+            )
+            .discord_app_id
+        };
+        let id = "1312345678901234567";
+        assert_eq!(with(id), Some(id.to_owned()));
+        assert_eq!(with(" 1312345678901234567\n"), Some(id.to_owned()));
+        assert_eq!(with("off"), None);
+        assert_eq!(with("not-an-id"), None);
+        assert_eq!(
+            AppConfig::from_lookup(|_| None, paths()).discord_app_id,
+            None
+        );
+        assert_eq!(DiscordSetting::parse("OFF"), Some(DiscordSetting::Off));
+        assert_eq!(DiscordSetting::parse("123"), None);
     }
 
     #[test]
