@@ -20,7 +20,7 @@ use discord_rich_presence::{
 /// Ember's logo, shown small in the corner of the cover. A public link, so
 /// no image has to be uploaded to the Discord application.
 const LOGO_URL: &str =
-    "https://raw.githubusercontent.com/mhammdalbadiah/Ember/main/assets/logo/png/ember-512.png";
+    "https://raw.githubusercontent.com/mhammdalbadiah/Ember/main/assets/logo-teal/png/coal-512.png";
 /// How often to look for Discord when it isn't running.
 const RETRY: Duration = Duration::from_secs(20);
 /// Discord accepts five status changes per 20 seconds; skipping through
