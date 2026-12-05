@@ -347,9 +347,10 @@ are kept.
 
 ## Good to know on Windows
 
-- **Album covers** are drawn with coloured blocks. For sharp, real-pixel
-  covers start Ember with `ember --images sixel` (needs Windows Terminal 1.22
-  or newer; check in Terminal's Settings, About).
+- **Album covers** are drawn with real pixels (sixel) in Windows Terminal
+  1.22 or newer (check in Terminal's Settings, About). If yours is older and
+  covers show as garbled text, update Windows Terminal or start Ember with
+  `ember --images blocks`. The old console window draws coloured blocks.
 - **To play a Spotify link,** press `o` first, then paste it. (Windows sends
   a paste as typed keys, so pasting straight into the player would press
   its shortcuts.)
@@ -432,11 +433,11 @@ another device) the bars follow a lively pattern on a steady beat instead. `--ba
 | Ghostty, kitty | real pixels (kitty graphics) | best: smooth record, cover fades; right-to-left text handled by Ember |
 | WezTerm, iTerm2 | real pixels (iTerm2 images) | the record stays still |
 | foot, Konsole | real pixels (sixel) | Konsole lays out right-to-left text itself |
-| Windows Terminal | half blocks; real pixels with `--images sixel` (1.22+) | Windows doesn't let Ember ask the terminal, so sixel is opt-in |
+| Windows Terminal | real pixels (sixel, 1.22+) | older versions: `--images blocks` |
 | anything else | half blocks | works everywhere with true colour |
 
-Ember recognises Ghostty, kitty, WezTerm, iTerm2 and foot from the
-environment; other terminals are asked what they support. Inside tmux, or
+Ember recognises Ghostty, kitty, WezTerm, iTerm2, foot, Konsole and
+Windows Terminal from the environment; other terminals are asked what they support. Inside tmux, or
 if pictures look wrong, pick one yourself with `--images kitty`, `sixel`,
 `iterm2`, `blocks` or `off`.
 
@@ -524,7 +525,7 @@ $env:RUST_LOG = "ember=debug"; ember; Remove-Item Env:RUST_LOG
 | Spotify asked Ember to slow down. Trying again in ... | Spotify's rate limit, which counts per Spotify account. Ember waits exactly as long as Spotify says and then carries on by itself; restarting Ember or switching client ID doesn't make it shorter. If you're on the shared client ID, add your own (`i`). |
 | Ember couldn't open your speakers or headphones | Plug in or pick an audio output. Ember tries again in 30 seconds and uses the Spotify app meanwhile. |
 | Can't reach Spotify | Check your connection. Ember reconnects automatically. |
-| Covers look blocky | Your terminal shows half blocks. Try Ghostty, kitty, WezTerm or foot, or `ember --images sixel` in Windows Terminal 1.22+. |
+| Covers look blocky | Your terminal shows half blocks. Try Ghostty, kitty, WezTerm or foot; on Windows, update Windows Terminal to 1.22+. If your terminal supports sixel but isn't detected, try `ember --images sixel`. |
 | Something else is stuck | Sign out and in again: `ember logout`, then `ember`. |
 
 ## Uninstall
