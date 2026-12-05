@@ -134,6 +134,11 @@ async fn event_loop(
 ) -> io::Result<()> {
     let custom_client_id = config.uses_custom_client_id();
     let theme_file = config.paths.theme_file();
+    // The song on the Discord profile, when Discord is set up.
+    let mut presence = config
+        .discord_app_id
+        .clone()
+        .and_then(crate::presence::Presence::start);
     let (engine, mut engine_events) = engine::spawn(config);
     let (loaded_tx, mut loaded_rx) = mpsc::unbounded_channel();
     // Ghostty and kitty inflate compressed images; others may not.
@@ -256,6 +261,9 @@ async fn event_loop(
                 }
             }
         }
+        if let Some(presence) = presence.as_mut() {
+            show_on_discord(presence, &app.playback, Instant::now());
+        }
         if app.wants_to_listen() {
             if listener.is_none() && !listen_failed {
                 listener = spectrum::Listener::start();
@@ -279,6 +287,33 @@ async fn event_loop(
         }
     }
     Ok(())
+}
+
+/// Tell Discord what plays. A song that's loading keeps the old status, so
+/// it doesn't blink between songs.
+fn show_on_discord(
+    presence: &mut crate::presence::Presence,
+    playback: &playback::Playback,
+    now: Instant,
+) {
+    use playback::PlayStatus;
+    let playing = match (playback.status, &playback.track) {
+        (PlayStatus::Loading, _) => return,
+        (PlayStatus::Playing, Some(track)) => Some(crate::presence::NowPlaying {
+            uri: track.uri.clone(),
+            title: track.title.clone(),
+            artists: track.artist_line(),
+            album: track.album.clone(),
+            cover_url: track
+                .art_url
+                .clone()
+                .filter(|url| url.starts_with("https://")),
+            started_ms: crate::presence::unix_ms() - i64::from(playback.position(now)),
+            duration_ms: track.duration_ms,
+        }),
+        _ => None,
+    };
+    presence.show(playing);
 }
 
 /// Events taken at once before a redraw.
@@ -319,9 +354,16 @@ fn make_picker(mode: ImageMode) -> Option<Picker> {
                 .flatten();
             // Windows consoles don't reliably pass the terminal's answer
             // back, and the unanswered query would swallow a key press.
-            // Windows Terminal draws crisp half blocks; `--images sixel`
-            // gives real pixels on Windows Terminal 1.22 and newer.
+            // Windows Terminal (1.22, early 2025, and newer) draws sixel
+            // with a fixed 10 x 20 pixel cell, scaled to its font, so it
+            // needs no query; the old console gets half blocks.
             if known.is_none() && cfg!(windows) {
+                if windows_terminal(|k| std::env::var(k).ok()) {
+                    let mut picker = Picker::halfblocks();
+                    picker.set_protocol_type(ProtocolType::Sixel);
+                    log::info!("image protocol: Sixel (Windows Terminal), font 10x20");
+                    return Some(picker);
+                }
                 return Some(Picker::halfblocks());
             }
             known
@@ -358,11 +400,18 @@ fn known_protocol(
     } else if program == "iterm.app" || program == "wezterm" || var("WEZTERM_EXECUTABLE").is_some()
     {
         Some(ProtocolType::Iterm2)
-    } else if term.starts_with("foot") {
+    } else if term.starts_with("foot") || var("KONSOLE_VERSION").is_some() {
+        // Konsole speaks kitty graphics but not its Unicode placeholders,
+        // which Ember draws with, so it gets sixel.
         Some(ProtocolType::Sixel)
     } else {
         None
     }
+}
+
+/// Whether this is Windows Terminal, which sets `WT_SESSION` in every tab.
+fn windows_terminal(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("WT_SESSION").is_some_and(|v| !v.is_empty())
 }
 
 /// The cell size in pixels, from the terminal's reported window size.
@@ -481,6 +530,13 @@ mod tests {
             known_protocol(env(&[("TERM", "foot")])),
             Some(ProtocolType::Sixel)
         );
+        assert_eq!(
+            known_protocol(env(&[("KONSOLE_VERSION", "250402")])),
+            Some(ProtocolType::Sixel)
+        );
         assert_eq!(known_protocol(env(&[("TERM", "xterm-256color")])), None);
+        assert!(windows_terminal(env(&[("WT_SESSION", "6c1b-41f2")])));
+        assert!(!windows_terminal(env(&[("WT_SESSION", "")])));
+        assert!(!windows_terminal(env(&[])));
     }
 }

@@ -29,6 +29,8 @@ use crate::engine::TrackInfo;
 pub struct Cover {
     pub image: DynamicImage,
     pub accent: Option<Rgb>,
+    /// The cover's second tone (a grey for black-and-white art).
+    pub secondary: Rgb,
     /// For the Glass theme.
     pub backdrop: art::Backdrop,
 }
@@ -141,7 +143,36 @@ impl Media {
     pub fn fetch_cover(&self, url: String) {
         let http = self.http.clone();
         let tx = self.tx.clone();
+        // Real pixels can show more than Spotify's 640 px covers: ask its
+        // image server for the original, and fall back to the usual one.
+        // These come from Spotify's CDN, not the Web API, so they don't
+        // count towards its rate limit.
+        let original = self
+            .graphics_protocol()
+            .is_some()
+            .then(|| original_cover_url(&url))
+            .flatten();
         tokio::spawn(async move {
+            let original = match original {
+                Some(big) => match download(&http, &big).await {
+                    Ok(bytes) => tokio::task::spawn_blocking(move || decode(&bytes))
+                        .await
+                        .ok()
+                        .flatten(),
+                    Err(e) => {
+                        log::debug!("original cover unavailable, using 640 px: {e}");
+                        None
+                    }
+                },
+                None => None,
+            };
+            if let Some(cover) = original {
+                let _ = tx.send(Loaded::Cover {
+                    url,
+                    cover: Some(cover),
+                });
+                return;
+            }
             let cover = match download(&http, &url).await {
                 Ok(bytes) => tokio::task::spawn_blocking(move || decode(&bytes))
                     .await
@@ -171,46 +202,18 @@ impl Media {
         let tx = self.tx.clone();
         let kitty = self.kitty;
         tokio::task::spawn_blocking(move || {
-            let encode = |image: DynamicImage, resize: Resize| {
-                picker
-                    .new_protocol(image, size, resize)
-                    .inspect_err(|e| log::debug!("cover encoding failed: {e}"))
-                    .ok()
-            };
-            // Scaled to fill the slot (small covers grow too), so the cover
-            // and its fade frames, which are blended small, line up exactly.
-            let protocol = match kitty {
-                Some(compress) => {
-                    let font = picker.font_size();
-                    let (fw, fh) = (font.width, font.height);
-                    let (cells, pixels) = fit_cells(&cover.image, size, (fw, fh));
-                    let image = cover
-                        .image
-                        .resize_exact(pixels.0, pixels.1, FilterType::CatmullRom)
-                        .to_rgba8();
-                    Some(Picture::Kitty(KittyImage::new(&image, cells, compress)))
-                }
-                None => encode(
-                    cover.image.clone(),
-                    Resize::Scale(Some(FilterType::CatmullRom)),
-                )
-                .map(Picture::Encoded),
-            };
-            let same_size = protocol.as_ref().map(Picture::size);
-            let fade = match (same_size, from) {
-                (Some(cells), Some(from)) => fade_frames(&from.image, &cover.image)
+            let font = picker.font_size();
+            let (cells, native) = fit_cells(&cover.image, size, (font.width, font.height));
+            let protocol = encode_still(&picker, kitty, &cover.image, cells, native);
+            let shown = protocol.as_ref().map(Picture::size);
+            let fade = match (shown, from) {
+                (Some(shown), Some(from)) => fade_frames(&from.image, &cover.image)
                     .into_iter()
-                    .filter_map(|frame| match kitty {
-                        Some(compress) => {
-                            Some(Picture::Kitty(KittyImage::new(&frame, cells, compress)))
-                        }
-                        None => encode(
-                            DynamicImage::ImageRgba8(frame),
-                            Resize::Scale(Some(FilterType::Triangle)),
-                        )
-                        .filter(|p| p.size() == cells)
-                        .map(Picture::Encoded),
+                    .filter_map(|frame| {
+                        let frame = DynamicImage::ImageRgba8(frame);
+                        encode_still(&picker, kitty, &frame, cells, native)
                     })
+                    .filter(|p| p.size() == shown)
                     .collect(),
                 _ => Vec::new(),
             };
@@ -286,11 +289,22 @@ impl Media {
                     Some(compress) => {
                         Some(Picture::Kitty(KittyImage::new(&image, key.size, compress)))
                     }
+                    None if picker.protocol_type()
+                        == ratatui_image::picker::ProtocolType::Halfblocks =>
+                    {
+                        let image = DynamicImage::ImageRgba8(image);
+                        ratatui_image::protocol::halfblocks::Halfblocks::new(
+                            half_block_pixels(&image, key.size),
+                            key.size,
+                        )
+                        .ok()
+                        .map(|h| Picture::Encoded(Protocol::Halfblocks(h)))
+                    }
                     None => picker
                         .new_protocol(
                             DynamicImage::ImageRgba8(image),
                             key.size,
-                            Resize::Scale(Some(FilterType::Triangle)),
+                            Resize::Scale(Some(FilterType::Lanczos3)),
                         )
                         .inspect_err(|e| log::debug!("theme art encoding failed: {e}"))
                         .ok()
@@ -340,12 +354,15 @@ impl Media {
     }
 }
 
-/// Kitty covers are sent at most this many pixels across; the terminal
-/// scales them to their cells. Sharp on any screen, a fraction of the data.
-const KITTY_COVER_PIXELS: u32 = 640;
+/// Covers are kept at most this big after decoding. Spotify's originals
+/// can be 3000 px; nothing on screen needs more than this.
+const COVER_PIXELS: u32 = 2048;
+/// Kitty and iTerm2 covers are sent at most this many pixels across; the
+/// terminal fits them to their cells.
+const SENT_COVER_PIXELS: u32 = 2048;
 
-/// The cells `image` fills inside `area` (keeping its shape), and the pixel
-/// size to send it at.
+/// The cells `image` fills inside `area` (keeping its shape), and its size
+/// in screen pixels there.
 fn fit_cells(image: &DynamicImage, area: Size, (fw, fh): (u16, u16)) -> (Size, (u32, u32)) {
     let (fw, fh) = (f32::from(fw.max(1)), f32::from(fh.max(1)));
     let (iw, ih) = (image.width().max(1) as f32, image.height().max(1) as f32);
@@ -356,9 +373,127 @@ fn fit_cells(image: &DynamicImage, area: Size, (fw, fh): (u16, u16)) -> (Size, (
         ((pw / fw).round() as u16).clamp(1, area.width.max(1)),
         ((ph / fh).round() as u16).clamp(1, area.height.max(1)),
     );
-    let shrink = (KITTY_COVER_PIXELS as f32 / pw.max(ph)).min(1.0);
-    let pixels = (((pw * shrink) as u32).max(1), ((ph * shrink) as u32).max(1));
+    let pixels = ((pw.round() as u32).max(1), (ph.round() as u32).max(1));
     (cells, pixels)
+}
+
+/// `image` scaled down to fit `limit` (never up), with a sharp filter.
+fn shrink_to(image: &DynamicImage, limit: (u32, u32)) -> DynamicImage {
+    if image.width() <= limit.0 && image.height() <= limit.1 {
+        return image.clone();
+    }
+    image.resize(limit.0.max(1), limit.1.max(1), FilterType::Lanczos3)
+}
+
+/// `pixels` scaled by `factor`, no bigger than [`SENT_COVER_PIXELS`] across.
+fn capped(pixels: (u32, u32), factor: f32) -> (u32, u32) {
+    let (w, h) = (pixels.0 as f32 * factor, pixels.1 as f32 * factor);
+    let cap = (SENT_COVER_PIXELS as f32 / w.max(h)).min(1.0);
+    (((w * cap) as u32).max(1), ((h * cap) as u32).max(1))
+}
+
+/// A still cover (or a fade frame) for `cells`, which is `native` screen
+/// pixels, in the terminal's best protocol.
+///
+/// - kitty: sent at the screen's own resolution and scaled by the terminal
+///   to its cells, so it's pixel-for-pixel on Retina screens too.
+/// - iTerm2 / WezTerm: sized in cells, not pixels, and sent at twice the
+///   reported size, because iTerm2 reports points on Retina screens.
+/// - sixel: drawn pixel for pixel, so resized exactly, with Lanczos.
+/// - half blocks: two pixels a cell, so the cover is shrunk straight to
+///   that size (one clean resize, not two).
+fn encode_still(
+    picker: &Picker,
+    kitty: Option<bool>,
+    image: &DynamicImage,
+    cells: Size,
+    native: (u32, u32),
+) -> Option<Picture> {
+    use ratatui_image::{
+        picker::ProtocolType,
+        protocol::{halfblocks::Halfblocks, iterm2::Iterm2},
+    };
+    if let Some(compress) = kitty {
+        let image = shrink_to(image, capped(native, 1.0)).to_rgba8();
+        return Some(Picture::Kitty(KittyImage::new(&image, cells, compress)));
+    }
+    let encoded = match picker.protocol_type() {
+        ProtocolType::Iterm2 if !picker.tmux_detected() => {
+            let image = shrink_to(image, capped(native, 2.0));
+            iterm2_inline(&image, cells).map(|data| {
+                Protocol::ITerm2(Iterm2 {
+                    data,
+                    size: cells,
+                    is_tmux: false,
+                })
+            })
+        }
+        ProtocolType::Halfblocks => {
+            let image = half_block_pixels(image, cells);
+            Halfblocks::new(image, cells).ok().map(Protocol::Halfblocks)
+        }
+        _ => picker
+            .new_protocol(
+                image.clone(),
+                cells,
+                Resize::Scale(Some(FilterType::Lanczos3)),
+            )
+            .inspect_err(|e| log::debug!("cover encoding failed: {e}"))
+            .ok(),
+    };
+    encoded.map(Picture::Encoded)
+}
+
+/// The cover at two pixels a cell (one per half block), shrunk in one step
+/// with a sharp filter: the general encoder resizes twice, which blurs.
+fn half_block_pixels(image: &DynamicImage, cells: Size) -> DynamicImage {
+    let (w, h) = (
+        u32::from(cells.width).max(1),
+        u32::from(cells.height).max(1) * 2,
+    );
+    image.resize_exact(w, h, FilterType::Lanczos3)
+}
+
+/// An iTerm2 inline image filling exactly `cells`: a JPEG for opaque
+/// covers (a fraction of a PNG's size), else a PNG.
+fn iterm2_inline(image: &DynamicImage, cells: Size) -> Option<String> {
+    use base64::Engine as _;
+    use std::fmt::Write as _;
+    let mut bytes = Vec::new();
+    let opaque = image.to_rgba8().pixels().all(|p| p.0[3] == 255);
+    let written = if opaque {
+        let rgb = DynamicImage::ImageRgb8(image.to_rgb8());
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92);
+        rgb.write_with_encoder(encoder)
+    } else {
+        image.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+    };
+    written
+        .inspect_err(|e| log::debug!("cover encoding failed: {e}"))
+        .ok()?;
+    let (w, h) = (cells.width, cells.height);
+    let mut seq = String::with_capacity(bytes.len() * 4 / 3 + 64 + usize::from(h) * 12);
+    // Clear the cells first, as the general encoder does: WezTerm keeps
+    // old text under transparent parts otherwise.
+    if h == 1 {
+        let _ = write!(seq, "\x1b[{w}X");
+    } else {
+        for _ in 0..h {
+            let _ = write!(seq, "\x1b[{w}X\x1b[1B");
+        }
+        let _ = write!(seq, "\x1b[{h}A");
+    }
+    let _ = write!(
+        seq,
+        "\x1b]1337;File=inline=1;size={};width={w};height={h};preserveAspectRatio=0;doNotMoveCursor=1:",
+        bytes.len()
+    );
+    base64::engine::general_purpose::STANDARD.encode_string(&bytes, &mut seq);
+    seq.push('\x07');
+    Some(seq)
 }
 
 /// In-between frames of a cover cross-fade, not counting either end.
@@ -396,15 +531,31 @@ async fn download(http: &reqwest::Client, url: &str) -> reqwest::Result<Vec<u8>>
     Ok(response.bytes().await?.to_vec())
 }
 
+/// Spotify's cover URLs name their size in the path: `ab67616d0000b273`
+/// is 640 px, `ab67616d000082c1` the original upload (often 1400 px to
+/// 3000 px). `None` for URLs that aren't a 640 or 300 px album cover.
+fn original_cover_url(url: &str) -> Option<String> {
+    const SIZES: [&str; 2] = ["ab67616d0000b273", "ab67616d00001e02"];
+    const ORIGINAL: &str = "ab67616d000082c1";
+    let (base, id) = url.rsplit_once('/')?;
+    if !base.ends_with("i.scdn.co/image") {
+        return None;
+    }
+    let size = SIZES.iter().find(|s| id.starts_with(**s))?;
+    Some(format!("{base}/{ORIGINAL}{}", &id[size.len()..]))
+}
+
 fn decode(bytes: &[u8]) -> Option<Arc<Cover>> {
     let image = image::load_from_memory(bytes)
         .inspect_err(|e| log::debug!("cover decoding failed: {e}"))
         .ok()?;
-    let accent = palette::accent(&image);
+    let image = shrink_to(&image, (COVER_PIXELS, COVER_PIXELS));
+    let palette = palette::palette(&image);
     let backdrop = art::Backdrop::new(&image);
     Some(Arc::new(Cover {
         image,
-        accent,
+        accent: Some(palette.accent),
+        secondary: palette.secondary,
         backdrop,
     }))
 }
@@ -420,10 +571,56 @@ mod tests {
         // A Retina screen: 20 x 40 pixel cells, a 60 x 30 cell slot.
         let (cells, pixels) = fit_cells(&square, Size::new(60, 30), (20, 40));
         assert_eq!(cells, Size::new(60, 30));
-        assert_eq!(pixels, (640, 640));
+        assert_eq!(pixels, (1200, 1200), "the screen's own pixels");
+        assert_eq!(capped(pixels, 1.0), (1200, 1200));
+        assert_eq!(capped(pixels, 2.0), (2048, 2048));
         // A wide slot: the cover keeps its shape.
         let (cells, _) = fit_cells(&square, Size::new(100, 20), (10, 20));
         assert_eq!(cells, Size::new(40, 20));
+    }
+
+    #[test]
+    fn original_cover_urls() {
+        let id = "e8b066f70c206551210d902b";
+        assert_eq!(
+            original_cover_url(&format!("https://i.scdn.co/image/ab67616d0000b273{id}")),
+            Some(format!("https://i.scdn.co/image/ab67616d000082c1{id}"))
+        );
+        assert_eq!(
+            original_cover_url(&format!("https://i.scdn.co/image/ab67616d00001e02{id}")),
+            Some(format!("https://i.scdn.co/image/ab67616d000082c1{id}"))
+        );
+        // Playlist mosaics, podcast art and other hosts stay as they are.
+        assert_eq!(original_cover_url("https://mosaic.scdn.co/640/abc"), None);
+        assert_eq!(
+            original_cover_url(&format!("https://i.scdn.co/image/ab6765630000ba8a{id}")),
+            None
+        );
+        assert_eq!(original_cover_url("https://img/spotify:track:a"), None);
+    }
+
+    #[test]
+    fn half_block_covers_get_two_pixels_a_cell() {
+        let picker = Picker::halfblocks();
+        let square =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(640, 640, Rgba([200, 30, 30, 255])));
+        let (cells, native) = fit_cells(&square, Size::new(40, 20), (10, 20));
+        assert_eq!(cells, Size::new(40, 20));
+        let picture = encode_still(&picker, None, &square, cells, native).expect("encoded");
+        assert_eq!(picture.size(), cells);
+        let pixels = half_block_pixels(&square, cells);
+        assert_eq!((pixels.width(), pixels.height()), (40, 40));
+    }
+
+    #[test]
+    fn iterm2_covers_are_sized_in_cells() {
+        let square = DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, Rgba([1, 2, 3, 255])));
+        let seq = iterm2_inline(&square, Size::new(30, 15)).expect("encoded");
+        assert!(
+            seq.contains("width=30;height=15;preserveAspectRatio=0"),
+            "{seq:.200}"
+        );
+        assert!(seq.ends_with('\x07'));
     }
 
     #[test]

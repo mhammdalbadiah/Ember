@@ -465,6 +465,8 @@ pub struct App {
     liked_cache: HashMap<String, bool>,
     paint_background: bool,
     accent: AccentFade,
+    /// The album's second tone, gliding with the accent.
+    secondary: AccentFade,
     muted_volume: Option<u8>,
     cover_cache: Cache<Arc<Cover>>,
     lyrics_cache: Cache<Lyrics>,
@@ -523,6 +525,7 @@ impl App {
             liked_cache: HashMap::new(),
             paint_background,
             accent: AccentFade::new(DEFAULT_ACCENT),
+            secondary: AccentFade::new(theme::default_secondary(DEFAULT_ACCENT)),
             muted_volume: None,
             cover_cache: Cache::default(),
             lyrics_cache: Cache::default(),
@@ -548,9 +551,13 @@ impl App {
         {
             let middle = cover.cover.backdrop.at(0.5, 0.5);
             let target = cover.cover.accent.unwrap_or(DEFAULT_ACCENT);
-            return Theme::on(accent, theme::frosted(theme::glass_tint(middle, target)));
+            let mut theme = Theme::on(accent, theme::frosted(theme::glass_tint(middle, target)));
+            theme.secondary = self.secondary.current(now);
+            return theme;
         }
-        Theme::new(accent, self.paint_background)
+        let mut theme = Theme::new(accent, self.paint_background);
+        theme.secondary = self.secondary.current(now);
+        theme
     }
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
@@ -578,6 +585,12 @@ impl App {
 
     pub fn is_connected(&self) -> bool {
         matches!(self.connection, ConnectionState::Connected { .. })
+    }
+
+    /// Glide to a new accent and second tone.
+    fn set_colours(&mut self, accent: Rgb, secondary: Rgb, now: Instant) {
+        self.accent.set(accent, now);
+        self.secondary.set(secondary, now);
     }
 
     /// How far the panel's cross-fade is, 0 to 1, while it runs.
@@ -943,7 +956,11 @@ impl App {
             self.liked = None;
             self.cover = None;
             self.lyrics = Lyrics::NotFound;
-            self.accent.set(DEFAULT_ACCENT, now);
+            self.set_colours(
+                DEFAULT_ACCENT,
+                theme::default_secondary(DEFAULT_ACCENT),
+                now,
+            );
             self.effects.push(Effect::SetTitle("Ember".into()));
             return;
         };
@@ -990,7 +1007,11 @@ impl App {
             },
             None => {
                 self.cover = None;
-                self.accent.set(DEFAULT_ACCENT, now);
+                self.set_colours(
+                    DEFAULT_ACCENT,
+                    theme::default_secondary(DEFAULT_ACCENT),
+                    now,
+                );
             }
         }
 
@@ -999,7 +1020,7 @@ impl App {
     }
 
     fn show_cover(&mut self, url: String, cover: Arc<Cover>, now: Instant) {
-        self.accent.set(cover.accent.unwrap_or(DEFAULT_ACCENT), now);
+        self.set_colours(cover.accent.unwrap_or(DEFAULT_ACCENT), cover.secondary, now);
         self.backdrop_from = self.cover.as_ref().map(|c| c.cover.clone());
         // Fade from what's on screen now: the last cover, or the start of a
         // fade that hasn't had its frames yet.
@@ -1033,7 +1054,11 @@ impl App {
                 let Some(cover) = cover else {
                     if current_art.as_deref() == Some(&url) {
                         self.cover = None;
-                        self.accent.set(DEFAULT_ACCENT, now);
+                        self.set_colours(
+                            DEFAULT_ACCENT,
+                            theme::default_secondary(DEFAULT_ACCENT),
+                            now,
+                        );
                     }
                     return;
                 };

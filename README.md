@@ -347,9 +347,10 @@ are kept.
 
 ## Good to know on Windows
 
-- **Album covers** are drawn with coloured blocks. For sharp, real-pixel
-  covers start Ember with `ember --images sixel` (needs Windows Terminal 1.22
-  or newer; check in Terminal's Settings, About).
+- **Album covers** are drawn with real pixels (sixel) in Windows Terminal
+  1.22 or newer (check in Terminal's Settings, About). If yours is older and
+  covers show as garbled text, update Windows Terminal or start Ember with
+  `ember --images blocks`. The old console window draws coloured blocks.
 - **To play a Spotify link,** press `o` first, then paste it. (Windows sends
   a paste as typed keys, so pasting straight into the player would press
   its shortcuts.)
@@ -425,6 +426,40 @@ output) and the bars show the real spectrum. Nothing is recorded or sent
 anywhere. When Ember can't hear the song (macOS, or Spotify playing on
 another device) the bars follow a lively pattern on a steady beat instead. `--bars pattern` always uses the pattern.
 
+## Show what you play on Discord
+
+While Ember plays, your Discord profile shows **Listening to Ember** with
+the song, the artist, the album cover (Ember's logo sits in its corner) and
+a time bar. Friends get a **Play on Spotify** button. It's on by default and
+needs no setup: keep the Discord desktop app open and play something.
+
+Ember talks to the Discord app on your computer directly, so this uses no
+Spotify requests. When Discord isn't open, Ember simply carries on and
+connects once it is (within 20 seconds).
+
+| | |
+|---|---|
+| `ember discord` | is it on? |
+| `ember discord off` | stop showing songs; `ember discord on` brings them back |
+| `ember discord <id>` | use your own Discord application (its name and icon) instead of Ember's |
+| `ember --no-discord` | don't show songs for this run only |
+| `EMBER_DISCORD` | `off` or an application ID; wins over the saved setting |
+
+Good to know, per system:
+
+- **Fedora**: works with the Discord RPM, the Flatpak (`com.discordapp.Discord`)
+  and the Snap. Vesktop works once its Rich Presence (arRPC) setting is on.
+- **macOS**: works with the Discord app from discord.com.
+- **Windows**: works with the Discord app, including Discord PTB and Canary.
+- In Discord, **User Settings → Activity Privacy → Share your detected
+  activities with others** must be on, or only you see the status.
+- If Spotify is also linked to your Discord account (**User Settings →
+  Connections → Spotify**, "Display Spotify as your status"), Discord may
+  show the song twice: once from Spotify and once from Ember. Turn that
+  switch off to see only Ember's.
+- Pausing clears the status, like Spotify's own. A web-browser Discord
+  can't be reached by any app, so use the desktop app.
+
 ## Terminals
 
 | Terminal | Covers | Notes |
@@ -432,11 +467,11 @@ another device) the bars follow a lively pattern on a steady beat instead. `--ba
 | Ghostty, kitty | real pixels (kitty graphics) | best: smooth record, cover fades; right-to-left text handled by Ember |
 | WezTerm, iTerm2 | real pixels (iTerm2 images) | the record stays still |
 | foot, Konsole | real pixels (sixel) | Konsole lays out right-to-left text itself |
-| Windows Terminal | half blocks; real pixels with `--images sixel` (1.22+) | Windows doesn't let Ember ask the terminal, so sixel is opt-in |
+| Windows Terminal | real pixels (sixel, 1.22+) | older versions: `--images blocks` |
 | anything else | half blocks | works everywhere with true colour |
 
-Ember recognises Ghostty, kitty, WezTerm, iTerm2 and foot from the
-environment; other terminals are asked what they support. Inside tmux, or
+Ember recognises Ghostty, kitty, WezTerm, iTerm2, foot, Konsole and
+Windows Terminal from the environment; other terminals are asked what they support. Inside tmux, or
 if pictures look wrong, pick one yourself with `--images kitty`, `sixel`,
 `iterm2`, `blocks` or `off`.
 
@@ -456,6 +491,7 @@ ember repeat [off|all|one]
 ember like | unlike     # the song playing now
 ember devices
 ember login | logout
+ember discord [on|off]  # the song on your Discord profile (on by default)
 ```
 
 These make good keyboard shortcuts, for example in GNOME Settings, Keyboard,
@@ -524,7 +560,8 @@ $env:RUST_LOG = "ember=debug"; ember; Remove-Item Env:RUST_LOG
 | Spotify asked Ember to slow down. Trying again in ... | Spotify's rate limit, which counts per Spotify account. Ember waits exactly as long as Spotify says and then carries on by itself; restarting Ember or switching client ID doesn't make it shorter. If you're on the shared client ID, add your own (`i`). |
 | Ember couldn't open your speakers or headphones | Plug in or pick an audio output. Ember tries again in 30 seconds and uses the Spotify app meanwhile. |
 | Can't reach Spotify | Check your connection. Ember reconnects automatically. |
-| Covers look blocky | Your terminal shows half blocks. Try Ghostty, kitty, WezTerm or foot, or `ember --images sixel` in Windows Terminal 1.22+. |
+| Covers look blocky | Your terminal shows half blocks. Try Ghostty, kitty, WezTerm or foot; on Windows, update Windows Terminal to 1.22+. If your terminal supports sixel but isn't detected, try `ember --images sixel`. |
+| Discord doesn't show the song | Run `ember discord` to check it's on (`ember discord on` if not). Open the Discord desktop app (not the browser), check **Activity Privacy**, and give Ember up to 20 seconds to find Discord after it opens. |
 | Something else is stuck | Sign out and in again: `ember logout`, then `ember`. |
 
 ## Uninstall
@@ -557,6 +594,7 @@ src/
   cli.rs             clap commands; one-shot commands use the Web API directly
   config.rs          defaults and platform paths (no config file needed)
   logging.rs         log file + panic logging (never the terminal)
+  presence.rs        Discord status over the local Discord socket (own thread)
   auth/              browser sign-in: OAuth 2.0 authorization code + PKCE
   engine/            background engine (own Tokio runtime and thread)
     mod.rs           Command/Event API between the player and the engine

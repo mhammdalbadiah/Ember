@@ -292,14 +292,27 @@ fn hints(frame: &mut Frame, theme: &Theme, area: Rect, pairs: &[(&str, &str)]) {
 fn kind_colour(theme: &Theme, kind: CatalogKind) -> Style {
     let hue = match kind {
         CatalogKind::Track => theme.accent,
-        CatalogKind::Album => theme.accent.mix(theme.warning, 0.5),
+        CatalogKind::Album => theme.secondary,
         CatalogKind::Artist => theme.accent.mix(theme.text, 0.5),
-        CatalogKind::Playlist | CatalogKind::Collection => theme.accent.mix(theme.error, 0.45),
+        CatalogKind::Playlist | CatalogKind::Collection => theme.secondary.mix(theme.accent, 0.5),
     };
     theme.fg(hue)
 }
 
+/// A small picture for each kind of item.
+fn kind_icon(kind: CatalogKind) -> &'static str {
+    match kind {
+        CatalogKind::Track => "♪",
+        CatalogKind::Album => "◉",
+        CatalogKind::Artist => "☺",
+        CatalogKind::Playlist => "≡",
+        CatalogKind::Collection => "♥",
+    }
+}
+
 /// A scrolling list of catalogue items with the selection kept in view.
+/// Each item is a two-line card (icon, name and length; then what it is
+/// and who it's by) when there's room, one line otherwise.
 fn draw_items(
     frame: &mut Frame,
     theme: &Theme,
@@ -308,22 +321,25 @@ fn draw_items(
     selected: usize,
     glow: &dyn Fn(usize, usize) -> f32,
 ) {
-    let height = area.height as usize;
+    let per: usize = if area.height >= 10 { 3 } else { 1 };
+    let height = area.height as usize / per;
     let width = area.width as usize;
     let selected = selected.min(items.len().saturating_sub(1));
     let first = selected.saturating_sub(height.saturating_sub(1));
-    let lines: Vec<Line> = items
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(height)
-        .map(|(i, item)| {
-            let badge = format!("{:<9}", widgets::spaced(item.kind.label()).replace(' ', ""));
-            let time = item
-                .duration_ms
-                .map(|d| format!("  {}", format_time(d)))
-                .unwrap_or_default();
-            let room = width.saturating_sub(badge.width() + time.width() + 3);
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, item) in items.iter().enumerate().skip(first).take(height) {
+        let weight = glow(i, selected);
+        let icon = Span::styled(
+            format!(" {} ", kind_icon(item.kind)),
+            kind_colour(theme, item.kind).add_modifier(ratatui::style::Modifier::BOLD),
+        );
+        let time = item
+            .duration_ms
+            .map(|d| format!("  {}", format_time(d)))
+            .unwrap_or_default();
+        let label = item.kind.label().to_lowercase();
+        if per == 1 {
+            let room = width.saturating_sub(time.width() + 8);
             let name = widgets::fit(&item.name, room);
             let detail_room = room.saturating_sub(name.width() + 3);
             let detail = if detail_room > 3 && !item.detail.is_empty() {
@@ -331,17 +347,41 @@ fn draw_items(
             } else {
                 String::new()
             };
-            let used = badge.width() + name.width() + detail.width() + time.width() + 2;
+            let used = 3 + name.width() + detail.width() + time.width() + 2;
             let line = Line::from(vec![
-                Span::styled(badge, kind_colour(theme, item.kind)),
+                icon,
                 Span::styled(name, widgets::bold().fg(theme.text.into())),
                 Span::styled(detail, theme.fg(theme.muted)),
                 Span::raw(" ".repeat(width.saturating_sub(used))),
                 Span::styled(time, theme.fg(theme.muted)),
             ]);
-            selectable(theme, line, glow(i, selected), area.width)
-        })
-        .collect();
+            lines.push(selectable(theme, line, weight, area.width));
+            continue;
+        }
+        let room = width.saturating_sub(time.width() + 8);
+        let name = widgets::fit(&item.name, room);
+        let used = 3 + name.width() + time.width() + 2;
+        let top = Line::from(vec![
+            icon,
+            Span::styled(name, widgets::bold().fg(theme.text.into())),
+            Span::raw(" ".repeat(width.saturating_sub(used))),
+            Span::styled(time, theme.fg(theme.muted)),
+        ]);
+        let mut below = vec![
+            Span::raw("   "),
+            Span::styled(label, kind_colour(theme, item.kind)),
+        ];
+        if !item.detail.is_empty() {
+            below.push(Span::styled("  ·  ", theme.fg(theme.border)));
+            below.push(Span::styled(
+                widgets::fit(&item.detail, width.saturating_sub(24)),
+                theme.fg(theme.subtle),
+            ));
+        }
+        lines.push(selectable(theme, top, weight, area.width));
+        lines.push(selectable(theme, Line::from(below), weight, area.width));
+        lines.push(Line::default());
+    }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
