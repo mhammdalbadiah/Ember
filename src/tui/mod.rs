@@ -319,9 +319,16 @@ fn make_picker(mode: ImageMode) -> Option<Picker> {
                 .flatten();
             // Windows consoles don't reliably pass the terminal's answer
             // back, and the unanswered query would swallow a key press.
-            // Windows Terminal draws crisp half blocks; `--images sixel`
-            // gives real pixels on Windows Terminal 1.22 and newer.
+            // Windows Terminal (1.22, early 2025, and newer) draws sixel
+            // with a fixed 10 x 20 pixel cell, scaled to its font, so it
+            // needs no query; the old console gets half blocks.
             if known.is_none() && cfg!(windows) {
+                if windows_terminal(|k| std::env::var(k).ok()) {
+                    let mut picker = Picker::halfblocks();
+                    picker.set_protocol_type(ProtocolType::Sixel);
+                    log::info!("image protocol: Sixel (Windows Terminal), font 10x20");
+                    return Some(picker);
+                }
                 return Some(Picker::halfblocks());
             }
             known
@@ -358,11 +365,18 @@ fn known_protocol(
     } else if program == "iterm.app" || program == "wezterm" || var("WEZTERM_EXECUTABLE").is_some()
     {
         Some(ProtocolType::Iterm2)
-    } else if term.starts_with("foot") {
+    } else if term.starts_with("foot") || var("KONSOLE_VERSION").is_some() {
+        // Konsole speaks kitty graphics but not its Unicode placeholders,
+        // which Ember draws with, so it gets sixel.
         Some(ProtocolType::Sixel)
     } else {
         None
     }
+}
+
+/// Whether this is Windows Terminal, which sets `WT_SESSION` in every tab.
+fn windows_terminal(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("WT_SESSION").is_some_and(|v| !v.is_empty())
 }
 
 /// The cell size in pixels, from the terminal's reported window size.
@@ -481,6 +495,13 @@ mod tests {
             known_protocol(env(&[("TERM", "foot")])),
             Some(ProtocolType::Sixel)
         );
+        assert_eq!(
+            known_protocol(env(&[("KONSOLE_VERSION", "250402")])),
+            Some(ProtocolType::Sixel)
+        );
         assert_eq!(known_protocol(env(&[("TERM", "xterm-256color")])), None);
+        assert!(windows_terminal(env(&[("WT_SESSION", "6c1b-41f2")])));
+        assert!(!windows_terminal(env(&[("WT_SESSION", "")])));
+        assert!(!windows_terminal(env(&[])));
     }
 }
