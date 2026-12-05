@@ -24,7 +24,7 @@ const DISC_PIXELS: f32 = 1_200.0;
 /// The record for half blocks and other protocols, drawn at this size.
 const SMALL_PIXELS: f32 = 280.0;
 /// Flow's neighbouring covers are drawn this small.
-const SIDE_PIXELS: u32 = 240;
+const SIDE_PIXELS: u32 = 480;
 /// Glass's backdrop: a tiny blurred copy of the cover, stretched.
 const BACKDROP: (u32, u32) = (24, 12);
 /// The label's radius, as a share of the record's.
@@ -336,7 +336,7 @@ pub fn side_cover(
     background: Option<Rgb>,
 ) -> RgbaImage {
     let full = cover
-        .resize_to_fill(SIDE_PIXELS, SIDE_PIXELS, FilterType::Triangle)
+        .resize_to_fill(SIDE_PIXELS, SIDE_PIXELS, FilterType::Lanczos3)
         .to_rgba8();
     let width = ((SIDE_PIXELS as f32 * visible.clamp(0.05, 1.0)) as u32).max(1);
     let x0 = if left { 0 } else { SIDE_PIXELS - width };
@@ -556,9 +556,9 @@ mod tests {
     #[test]
     fn side_cover_shows_the_outer_part() {
         let left = side_cover(&checker(), 0.25, true, Some(Rgb(0, 0, 0)));
-        assert_eq!(left.dimensions(), (60, SIDE_PIXELS));
+        assert_eq!(left.dimensions(), (SIDE_PIXELS / 4, SIDE_PIXELS));
         let right = side_cover(&checker(), 0.25, false, None);
-        assert_eq!(right.dimensions(), (60, SIDE_PIXELS));
+        assert_eq!(right.dimensions(), (SIDE_PIXELS / 4, SIDE_PIXELS));
         assert!(right.get_pixel(5, 5).0[3] < 255);
     }
 
