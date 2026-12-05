@@ -428,38 +428,20 @@ another device) the bars follow a lively pattern on a steady beat instead. `--ba
 
 ## Show what you play on Discord
 
-While Ember plays, your Discord profile can show **Listening to Ember** with
+While Ember plays, your Discord profile shows **Listening to Ember** with
 the song, the artist, the album cover (Ember's logo sits in its corner) and
-a time bar. Friends get a **Play on Spotify** button. Ember talks to the
-Discord app on your computer directly, so this uses no Spotify requests, and
-when Discord isn't open Ember simply carries on and connects once it is.
+a time bar. Friends get a **Play on Spotify** button. It's on by default and
+needs no setup: keep the Discord desktop app open and play something.
 
-It takes one Discord "application", which gives the status its name and
-icon. Setting it up takes about two minutes, once:
-
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
-   and sign in with your Discord account.
-2. Click **New Application**, name it **Ember** (Discord shows this name:
-   "Listening to Ember"), tick the box and click **Create**.
-3. Optional but nicer: on **General Information**, click the **App Icon**
-   and pick [`assets/logo/png/ember-512.png`](assets/logo/png/ember-512.png)
-   (download it first). Then click **Save Changes**.
-4. Still on **General Information**, click **Copy** under **Application ID**.
-5. In a terminal, run (the same in fish, Nushell, zsh, bash and PowerShell):
-
-   ```sh
-   ember discord 1234567890123456789   # paste your Application ID
-   ```
-
-6. Start Ember with Discord open, and play something.
-
-Nothing has to be uploaded under **Rich Presence → Art Assets**: the cover
-comes straight from Spotify and the logo from this repository.
+Ember talks to the Discord app on your computer directly, so this uses no
+Spotify requests. When Discord isn't open, Ember simply carries on and
+connects once it is (within 20 seconds).
 
 | | |
 |---|---|
-| `ember discord` | is it on? Prints these steps when it's off |
-| `ember discord off` | stop showing songs (`ember discord <id>` turns it back on) |
+| `ember discord` | is it on? |
+| `ember discord off` | stop showing songs; `ember discord on` brings them back |
+| `ember discord <id>` | use your own Discord application (its name and icon) instead of Ember's |
 | `ember --no-discord` | don't show songs for this run only |
 | `EMBER_DISCORD` | `off` or an application ID; wins over the saved setting |
 
@@ -509,7 +491,7 @@ ember repeat [off|all|one]
 ember like | unlike     # the song playing now
 ember devices
 ember login | logout
-ember discord [<id>|off] # show the song on Discord (see above)
+ember discord [on|off]  # the song on your Discord profile (on by default)
 ```
 
 These make good keyboard shortcuts, for example in GNOME Settings, Keyboard,
@@ -579,7 +561,7 @@ $env:RUST_LOG = "ember=debug"; ember; Remove-Item Env:RUST_LOG
 | Ember couldn't open your speakers or headphones | Plug in or pick an audio output. Ember tries again in 30 seconds and uses the Spotify app meanwhile. |
 | Can't reach Spotify | Check your connection. Ember reconnects automatically. |
 | Covers look blocky | Your terminal shows half blocks. Try Ghostty, kitty, WezTerm or foot; on Windows, update Windows Terminal to 1.22+. If your terminal supports sixel but isn't detected, try `ember --images sixel`. |
-| Discord doesn't show the song | Run `ember discord` to check it's on. Open the Discord desktop app (not the browser), check **Activity Privacy**, and give Ember up to 20 seconds to find Discord after it opens. |
+| Discord doesn't show the song | Run `ember discord` to check it's on (`ember discord on` if not). Open the Discord desktop app (not the browser), check **Activity Privacy**, and give Ember up to 20 seconds to find Discord after it opens. |
 | Something else is stuck | Sign out and in again: `ember logout`, then `ember`. |
 
 ## Uninstall

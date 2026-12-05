@@ -43,14 +43,14 @@ fn is_off(value: &str) -> bool {
     )
 }
 
-/// Discord status: an application ID to show Ember with, or `off`.
+/// Discord status: `off`, or an application ID to show Ember with.
 /// Wins over the setting saved by `ember discord`.
 pub const DISCORD_ENV: &str = "EMBER_DISCORD";
 
-/// The Discord application Ember's status shows as when none is set. Empty
-/// until Ember has a shared one; then `ember discord <id>` is only needed
-/// to use a different app.
-pub const DEFAULT_DISCORD_APP_ID: &str = "";
+/// Ember's own Discord application ("Ember", with its logo), so the status
+/// works with no setup. `ember discord <id>` picks a different one; an
+/// empty string would turn the status off unless one is set.
+pub const DEFAULT_DISCORD_APP_ID: &str = "1578874156311646389";
 
 /// Where to create a Discord application for the status.
 pub const DISCORD_PORTAL_URL: &str = "https://discord.com/developers/applications";
@@ -293,10 +293,11 @@ mod tests {
         assert_eq!(with(id), Some(id.to_owned()));
         assert_eq!(with(" 1312345678901234567\n"), Some(id.to_owned()));
         assert_eq!(with("off"), None);
-        assert_eq!(with("not-an-id"), None);
+        let default = Some(DEFAULT_DISCORD_APP_ID.to_owned());
+        assert_eq!(with("not-an-id"), default);
         assert_eq!(
             AppConfig::from_lookup(|_| None, paths()).discord_app_id,
-            None
+            default
         );
         assert_eq!(DiscordSetting::parse("OFF"), Some(DiscordSetting::Off));
         assert_eq!(DiscordSetting::parse("123"), None);
