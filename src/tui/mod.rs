@@ -134,6 +134,11 @@ async fn event_loop(
 ) -> io::Result<()> {
     let custom_client_id = config.uses_custom_client_id();
     let theme_file = config.paths.theme_file();
+    // The song on the Discord profile, when Discord is set up.
+    let mut presence = config
+        .discord_app_id
+        .clone()
+        .and_then(crate::presence::Presence::start);
     let (engine, mut engine_events) = engine::spawn(config);
     let (loaded_tx, mut loaded_rx) = mpsc::unbounded_channel();
     // Ghostty and kitty inflate compressed images; others may not.
@@ -256,6 +261,9 @@ async fn event_loop(
                 }
             }
         }
+        if let Some(presence) = presence.as_mut() {
+            show_on_discord(presence, &app.playback, Instant::now());
+        }
         if app.wants_to_listen() {
             if listener.is_none() && !listen_failed {
                 listener = spectrum::Listener::start();
@@ -279,6 +287,33 @@ async fn event_loop(
         }
     }
     Ok(())
+}
+
+/// Tell Discord what plays. A song that's loading keeps the old status, so
+/// it doesn't blink between songs.
+fn show_on_discord(
+    presence: &mut crate::presence::Presence,
+    playback: &playback::Playback,
+    now: Instant,
+) {
+    use playback::PlayStatus;
+    let playing = match (playback.status, &playback.track) {
+        (PlayStatus::Loading, _) => return,
+        (PlayStatus::Playing, Some(track)) => Some(crate::presence::NowPlaying {
+            uri: track.uri.clone(),
+            title: track.title.clone(),
+            artists: track.artist_line(),
+            album: track.album.clone(),
+            cover_url: track
+                .art_url
+                .clone()
+                .filter(|url| url.starts_with("https://")),
+            started_ms: crate::presence::unix_ms() - i64::from(playback.position(now)),
+            duration_ms: track.duration_ms,
+        }),
+        _ => None,
+    };
+    presence.show(playing);
 }
 
 /// Events taken at once before a redraw.

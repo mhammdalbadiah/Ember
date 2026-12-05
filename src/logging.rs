@@ -7,7 +7,7 @@ use std::{
 
 const LOG_FILE: &str = "ember.log";
 const PREVIOUS_LOG_FILE: &str = "ember.previous.log";
-const DEFAULT_FILTER: &str = "warn,ember=info,librespot=warn";
+const DEFAULT_FILTER: &str = "warn,ember=info,librespot=warn,discord_rich_presence=off";
 
 /// Start logging to `<log_dir>/ember.log`. Set `RUST_LOG` to change the
 /// level, e.g. `RUST_LOG=ember=debug,librespot=debug`. Returns the log file
