@@ -138,6 +138,9 @@ pub enum Cmd {
     /// `ember discord off` stops it, `on` brings it back, `<id>` uses your
     /// own Discord application; no argument says whether it's on.
     Discord { setting: Option<String> },
+    /// Check that everything is set up: sign-in, Spotify, covers, sound,
+    /// Discord. Prints what's wrong and how to fix it.
+    Doctor,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -258,6 +261,7 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
     match command {
         Cmd::Login => return login(&config, &http).await,
         Cmd::Discord { setting } => return discord(&config, setting.as_deref()),
+        Cmd::Doctor => return doctor(&config, http).await,
         Cmd::Logout => {
             token::delete(&config.paths.token_file()).await;
             println!("Signed out.");
@@ -326,8 +330,276 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
             }
             Ok(())
         }
-        Cmd::Login | Cmd::Logout | Cmd::Discord { .. } => unreachable!("handled above"),
+        Cmd::Login | Cmd::Logout | Cmd::Discord { .. } | Cmd::Doctor => {
+            unreachable!("handled above")
+        }
     }
+}
+
+/// One line of `ember doctor`.
+enum Check {
+    Good,
+    Note,
+    Problem,
+}
+
+fn report(check: Check, what: &str, detail: &str) {
+    let (mark, colour) = match check {
+        Check::Good => ("✓", "32"),
+        Check::Note => ("•", "33"),
+        Check::Problem => ("✗", "31"),
+    };
+    // Colours only for a terminal, not when piped into a file.
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() {
+        println!("  \x1b[{colour}m{mark}\x1b[0m \x1b[1m{what:<14}\x1b[0m {detail}");
+    } else {
+        println!("  {mark} {what:<14} {detail}");
+    }
+}
+
+/// `ember doctor`: everything Ember depends on, checked in one go. Makes at
+/// most one Spotify request, so it's safe to run while rate-limited.
+async fn doctor(config: &AppConfig, http: reqwest::Client) -> Result {
+    use crate::config::DEFAULT_DISCORD_APP_ID;
+    println!(
+        "Ember {} on {} {}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let mut problems = 0;
+
+    // Terminal and covers.
+    let term = std::env::var("TERM_PROGRAM")
+        .or_else(|_| std::env::var("TERM"))
+        .unwrap_or_else(|_| "unknown".into());
+    report(
+        Check::Good,
+        "Terminal",
+        &format!("{term}: covers with {}", tui::graphics_guess()),
+    );
+
+    // Data folder.
+    let data = &config.paths.data_dir;
+    match std::fs::create_dir_all(data) {
+        Ok(()) => report(Check::Good, "Data folder", &data.display().to_string()),
+        Err(e) => {
+            problems += 1;
+            report(
+                Check::Problem,
+                "Data folder",
+                &format!("can't create {}: {e}", data.display()),
+            );
+        }
+    }
+
+    // Client ID.
+    if config.uses_custom_client_id() {
+        report(
+            Check::Good,
+            "Client ID",
+            "your own (best: its own request quota)",
+        );
+    } else {
+        report(
+            Check::Note,
+            "Client ID",
+            "the shared one, which Spotify limits hard. Add your own on the sign-in screen \
+             (docs/SPOTIFY_SETUP.md).",
+        );
+    }
+
+    // Sign-in, and one request to Spotify.
+    match token::load(&config.paths.token_file(), &config.client_id).await {
+        None => {
+            problems += 1;
+            report(
+                Check::Problem,
+                "Sign-in",
+                "not signed in. Run `ember login` (or just `ember`).",
+            );
+        }
+        Some(tokens) => {
+            report(Check::Good, "Sign-in", "saved");
+            let api = Api::new(
+                http,
+                Endpoints::default(),
+                tokens,
+                Some(config.paths.token_file()),
+            );
+            match api.devices().await {
+                Ok(devices) if devices.is_empty() => report(
+                    Check::Note,
+                    "Spotify",
+                    "reachable, but no devices are open. Open Spotify or run `ember`.",
+                ),
+                Ok(devices) => {
+                    let names: Vec<String> = devices
+                        .iter()
+                        .map(|d| {
+                            if d.is_active {
+                                format!("{} (playing)", d.name)
+                            } else {
+                                d.name.clone()
+                            }
+                        })
+                        .collect();
+                    report(
+                        Check::Good,
+                        "Spotify",
+                        &format!("devices: {}", names.join(", ")),
+                    );
+                }
+                Err(ApiError::RateLimited(wait)) => {
+                    problems += 1;
+                    report(
+                        Check::Problem,
+                        "Spotify",
+                        &format!(
+                            "Spotify asks Ember to wait {} before the next request. \
+                             Ember waits on its own; a client ID of your own helps.",
+                            playback_time(wait.as_millis() as u32)
+                        ),
+                    );
+                }
+                Err(e) => {
+                    problems += 1;
+                    report(Check::Problem, "Spotify", &e.user_message());
+                }
+            }
+        }
+    }
+
+    // Ember's own speaker.
+    if !cfg!(feature = "librespot-backend") {
+        report(
+            Check::Note,
+            "Speaker",
+            "not built in; Ember controls the Spotify app.",
+        );
+    } else if !config.speaker {
+        report(
+            Check::Note,
+            "Speaker",
+            "off (--app or EMBER_SPEAKER); Ember controls the Spotify app.",
+        );
+    } else if config.paths.credentials_file().exists() {
+        report(
+            Check::Good,
+            "Speaker",
+            "signed in. If Spotify refuses it, Ember opens the Spotify app instead.",
+        );
+    } else {
+        report(
+            Check::Note,
+            "Speaker",
+            "not signed in yet. Press E in the player to let Ember play music itself.",
+        );
+    }
+
+    // Wave's bars.
+    if cfg!(target_os = "linux") {
+        let tool = ["parec", "pw-record"].into_iter().find(|t| on_path(t));
+        match tool {
+            Some(tool) => report(
+                Check::Good,
+                "Wave bars",
+                &format!("follow the music ({tool})"),
+            ),
+            None => report(
+                Check::Note,
+                "Wave bars",
+                "follow a pattern. Install pulseaudio-utils or pipewire for real ones.",
+            ),
+        }
+    } else if cfg!(windows) {
+        report(
+            Check::Good,
+            "Wave bars",
+            "follow the music (Windows sound loopback)",
+        );
+    } else {
+        report(
+            Check::Note,
+            "Wave bars",
+            "follow a pattern (macOS doesn't share its sound)",
+        );
+    }
+
+    // Discord.
+    match &config.discord_app_id {
+        None => report(
+            Check::Note,
+            "Discord",
+            "status off (`ember discord on` brings it back)",
+        ),
+        Some(id) => {
+            let app = if id == DEFAULT_DISCORD_APP_ID {
+                "Ember's app"
+            } else {
+                "your own app"
+            };
+            if discord_running() {
+                report(
+                    Check::Good,
+                    "Discord",
+                    &format!("status on ({app}), Discord is open"),
+                );
+            } else {
+                report(
+                    Check::Note,
+                    "Discord",
+                    &format!("status on ({app}), but Discord isn't open on this computer"),
+                );
+            }
+        }
+    }
+
+    report(
+        Check::Good,
+        "Logs",
+        &config.paths.log_dir.display().to_string(),
+    );
+    println!();
+    if problems == 0 {
+        println!("All set. Run `ember` to start listening.");
+        Ok(())
+    } else {
+        Err(Failure::Message(format!(
+            "{problems} problem{} found (marked ✗ above).",
+            if problems == 1 { "" } else { "s" }
+        )))
+    }
+}
+
+/// Whether a program can be found on PATH.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+}
+
+/// Whether Discord's local socket is there, where Discord makes it.
+fn discord_running() -> bool {
+    if cfg!(windows) {
+        return std::path::Path::new(r"\\.\pipe\discord-ipc-0").exists();
+    }
+    let mut dirs: Vec<std::path::PathBuf> = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(std::path::PathBuf::from)
+        .collect();
+    dirs.push("/tmp".into());
+    dirs.iter().any(|dir| {
+        [
+            "",
+            "app/com.discordapp.Discord",
+            "snap.discord",
+            ".flatpak/dev.vencord.Vesktop/xdg-run",
+        ]
+        .iter()
+        .any(|sub| (0..10).any(|i| dir.join(sub).join(format!("discord-ipc-{i}")).exists()))
+    })
 }
 
 /// `ember discord`: show, save or turn off the Discord status setting.

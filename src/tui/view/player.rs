@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Side-by-side layout from this width.
-const WIDE: u16 = 96;
+pub(super) const WIDE: u16 = 96;
 /// Columns of Flow's neighbouring covers that peek out.
 const PEEK: u16 = 7;
 
@@ -69,6 +69,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             Look::Glass => draw_glass_wide(frame, app, theme, area, now, glass),
             Look::Cassette => draw_cassette_wide(frame, app, theme, area, now),
             Look::Aurora => draw_glass_wide(frame, app, theme, area, now, false),
+            Look::Horizon => super::horizon::draw_wide(frame, app, theme, now),
             Look::Focus => {}
         }
     } else {
@@ -371,6 +372,7 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
                 }
             }
         }
+        Look::Horizon => super::horizon::backdrop(frame, app, theme, area, base, now),
         Look::Flow => ambient(frame, app, theme, area, now, (0.5, 0.22)),
         // The record's art carries its own background: no wash behind it.
         Look::Vinyl => {}
@@ -741,7 +743,13 @@ fn draw_idle(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: I
 
 /// The cover, centred and as large as fits (cells are about twice as tall
 /// as they are wide). Returns the area it occupies.
-fn draw_cover(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) -> Rect {
+pub(super) fn draw_cover(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) -> Rect {
     let height = area.height.min(area.width / 2).max(1);
     let size = Size::new(height * 2, height);
     let slot = widgets::centered(area, size.width, size.height);
@@ -849,7 +857,7 @@ fn draw_big_title(frame: &mut Frame, theme: &Theme, area: Rect, title: &str, ali
 }
 
 /// The song, progress and controls, with the text rows aligned as asked.
-fn draw_details_aligned(
+pub(super) fn draw_details_aligned(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
@@ -1140,7 +1148,13 @@ fn draw_volume(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 
 // ---- lyrics and queue ---------------------------------------------------
 
-fn draw_panel(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+pub(super) fn draw_panel(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) {
     let [tabs, _, body] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),

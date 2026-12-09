@@ -3,6 +3,11 @@
 A fast, beautiful Spotify player for your terminal, written in Rust. Runs on
 **Fedora (and other Linux), macOS and Windows**.
 
+**Ember 1.0 is here:** a command palette (`:`), the new **Horizon** theme,
+a redesigned help screen and `ember doctor`. See [what's new](CHANGELOG.md).
+
+![Ember 1.0 in the Horizon theme: the cover in front of a striped sun in the album's colours, the song on a neon grid floor, synced lyrics on the right](docs/screenshot-horizon.png)
+
 ![Ember on Fedora in the Wave theme: the cover and song side by side, synced lyrics, and bars that move with the music](docs/screenshot-wave.png)
 
 ![Ember on Fedora in the Glass theme: the cover on the left, synced lyrics on the right, frosted panels in the album's teal](docs/screenshot-glass.png)
@@ -12,7 +17,12 @@ A fast, beautiful Spotify player for your terminal, written in Rust. Runs on
 - **Album art in the terminal.** Real pixels in kitty, WezTerm, Ghostty, foot,
   Konsole, iTerm2 and Windows Terminal (kitty, sixel or iTerm2 protocols);
   crisp half blocks everywhere else.
-- **Seven themes, seven layouts** (press `t`): **Flow** centres the cover
+- **Command palette.** Press `:` (or `ctrl+k`) and type a few letters:
+  "vin" for the Vinyl theme, "sleep" for the timer, "like", "next".
+  Everything Ember does is one search away, with its key shown beside it.
+- **Eight themes, eight layouts** (press `t`): **Horizon** sets the cover
+  in front of a striped sun in the album's colours, over a neon grid that
+  rolls towards you while the song plays; **Flow** centres the cover
   between the songs before and after, with lyrics below; **Vinyl** puts
   your album on a record turning slowly and smoothly on the right, lyrics
   on the left; **Wave** sets the cover and song side by side on a stage
@@ -377,7 +387,8 @@ are kept.
 | `tab` | switch between lyrics and up next |
 | `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
 | mouse | click the buttons, ♥ or volume bar; drag the progress bar |
-| `?` | all keys |
+| `:` or `ctrl+k` | command palette: type to find any action, `enter` runs it |
+| `?` | all keys, grouped |
 | `q` | quit (the music keeps playing in Spotify) |
 
 Options: `ember --transparent` keeps your terminal's background,
@@ -392,7 +403,7 @@ right-to-left text to the terminal (Konsole is detected automatically).
 *Flow, Vinyl, Wave and Glass, here drawn with half blocks. In Ghostty and
 kitty the covers and the record are real pixels.*
 
-Press `t`, move with `↑` `↓` (or `1`–`7`) to preview, `enter` to keep the
+Press `t`, move with `↑` `↓` (or `1`–`8`) to preview, `enter` to keep the
 theme or `esc` to go back. Ember remembers your choice. The colours always
 come from the album art, whichever theme you pick.
 
@@ -413,6 +424,13 @@ faster, as on a real deck.
 
 **Aurora** moves on the song's clock: the curtains drift while it plays
 and hold still when you pause.
+
+**Horizon** is Ember 1.0's showpiece: a sun in the album's two colours
+sits on the horizon behind the cover, its lower half cut by drifting
+stripes, and a neon grid floor rolls towards you on the song's clock (it
+stops when you pause and jumps when you seek). The song sits on the floor
+and the lyrics run down the right. The floor is drawn in half rows, so the
+grid lines stay thin in every terminal.
 
 **Focus** is for reading along: the song on one line at the top, the
 lyrics big and spaced out in the middle, the bar and buttons at the bottom.
@@ -492,6 +510,7 @@ ember like | unlike     # the song playing now
 ember devices
 ember login | logout
 ember discord [on|off]  # the song on your Discord profile (on by default)
+ember doctor            # check sign-in, Spotify, covers, sound and Discord
 ```
 
 These make good keyboard shortcuts, for example in GNOME Settings, Keyboard,
@@ -502,6 +521,17 @@ with the target `ember.exe toggle` and a shortcut key works the same way. Exit c
 
 Ember shows a message instead of crashing and retries on its own where it
 can (for example when the internet drops). The details are in its log.
+
+### Start with `ember doctor`
+
+```sh
+ember doctor
+```
+
+It checks everything Ember depends on in one go and says how to fix what's
+wrong: the sign-in, Spotify (one request, so it's safe while rate-limited),
+how your terminal will draw covers, Ember's own speaker, Wave's bars and
+Discord. It exits with 1 when it finds a problem.
 
 ### Where the logs are
 
@@ -611,7 +641,8 @@ src/
     app.rs           state and input handling; returns effects, does no I/O
     playback.rs      position extrapolation and smoothing
     media.rs         cover download/decode/encode and lyrics, off the UI task
-    look.rs          the seven themes and the saved choice
+    look.rs          the eight themes and the saved choice
+    actions.rs       every player action: the command palette and help screen
     art.rs           theme pictures: the record, Flow's neighbours, Glass's blur, Wave's bars
     kitty.rs         small compressed kitty images for animated art (Ghostty, kitty)
     bidi.rs          right-to-left layout and Arabic letter joining

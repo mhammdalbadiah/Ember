@@ -139,6 +139,11 @@ impl AppPaths {
     }
 
     /// The Discord status setting from `ember discord`.
+    /// The version whose "what's new" was last shown.
+    pub fn welcomed_file(&self) -> PathBuf {
+        self.data_dir.join("welcomed")
+    }
+
     pub fn discord_file(&self) -> PathBuf {
         self.data_dir.join("discord")
     }
