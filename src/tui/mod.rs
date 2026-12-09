@@ -4,6 +4,7 @@
 //! events, background results and timers, updates [`app::App`], carries out
 //! the effects it asks for, and redraws only when something changed.
 
+mod actions;
 mod app;
 mod art;
 mod bidi;
@@ -134,6 +135,7 @@ async fn event_loop(
 ) -> io::Result<()> {
     let custom_client_id = config.uses_custom_client_id();
     let theme_file = config.paths.theme_file();
+    let welcomed_file = config.paths.welcomed_file();
     // The song on the Discord profile, when Discord is set up.
     let mut presence = config
         .discord_app_id
@@ -157,6 +159,7 @@ async fn event_loop(
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
     app.logo_animated = !app.cover_blocks_overlays;
     app.bars_source = options.bars;
+    app.welcome_pending = should_welcome(&welcomed_file);
     // Listens to the computer's sound while Wave shows (Linux).
     let mut listener: Option<spectrum::Listener> = None;
     let mut listen_failed = false;
@@ -255,6 +258,10 @@ async fn event_loop(
                 Effect::SetTitle(title) => {
                     let _ = execute!(io::stdout(), SetTitle(title));
                 }
+                Effect::MarkWelcomed => {
+                    let path = welcomed_file.clone();
+                    tokio::task::spawn_blocking(move || mark_welcomed(&path));
+                }
                 Effect::SaveLook(look) => {
                     let path = theme_file.clone();
                     tokio::task::spawn_blocking(move || look.save(&path));
@@ -287,6 +294,43 @@ async fn event_loop(
         }
     }
     Ok(())
+}
+
+/// How covers will be drawn in this terminal, as far as its environment
+/// tells (for `ember doctor`; the player may also ask the terminal).
+pub fn graphics_guess() -> &'static str {
+    use ratatui_image::picker::ProtocolType;
+    let var = |k: &str| std::env::var(k).ok();
+    if std::env::var_os("TMUX").is_some() {
+        return "asked at start (inside tmux)";
+    }
+    match known_protocol(var) {
+        Some(ProtocolType::Kitty) => "kitty graphics (sharpest)",
+        Some(ProtocolType::Iterm2) => "iTerm2 images",
+        Some(ProtocolType::Sixel) => "sixel",
+        Some(ProtocolType::Halfblocks) => "half blocks",
+        None if cfg!(windows) && windows_terminal(var) => "sixel (Windows Terminal)",
+        None if cfg!(windows) => "half blocks (use Windows Terminal for real covers)",
+        None => "asked at start; half blocks if the terminal doesn't answer",
+    }
+}
+
+/// The release whose "what's new" Ember shows once.
+const WELCOME_RELEASE: &str = "1.0";
+
+/// Whether this release's "what's new" hasn't been shown yet.
+fn should_welcome(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path).map_or(true, |seen| seen.trim() != WELCOME_RELEASE)
+}
+
+fn mark_welcomed(path: &std::path::Path) {
+    let result = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, format!("{WELCOME_RELEASE}\n")));
+    if let Err(e) = result {
+        log::warn!("could not save the welcome marker: {e}");
+    }
 }
 
 /// Tell Discord what plays. A song that's loading keeps the old status, so

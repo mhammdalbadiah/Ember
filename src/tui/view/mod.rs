@@ -2,6 +2,7 @@
 //! player records where the progress bar and cover went (for mouse clicks
 //! and cover encoding).
 
+mod horizon;
 mod logo;
 mod overlay;
 mod player;
@@ -384,6 +385,61 @@ mod tests {
         engine::{ConnectionState, Event, PlaybackUpdate, TrackInfo},
         tui::{app::App, look::Look, lyrics::Lyrics},
     };
+
+    /// The 1.0 pop-ups draw at every size without panicking, over Horizon
+    /// (the busiest backdrop).
+    #[test]
+    fn new_pop_ups_draw_at_every_size() {
+        use crate::tui::{app::Overlay, input::Input};
+        let overlays = [
+            Overlay::Help,
+            Overlay::Welcome,
+            Overlay::Palette {
+                input: Input::default(),
+                selected: 0,
+            },
+            Overlay::Palette {
+                input: Input { text: "th".into() },
+                selected: 5,
+            },
+            Overlay::Palette {
+                input: Input {
+                    text: "zzzzqqq".into(),
+                },
+                selected: 0,
+            },
+        ];
+        for overlay in overlays {
+            for (w, h) in [(160, 48), (96, 30), (80, 24), (50, 14), (41, 12), (30, 6)] {
+                let mut app = App::new(false, true, true);
+                let now = Instant::now();
+                app.on_engine(
+                    Event::Connection(ConnectionState::Connected {
+                        username: "me".into(),
+                    }),
+                    now,
+                );
+                app.on_engine(
+                    Event::Playback(PlaybackUpdate::Track(TrackInfo {
+                        uri: "spotify:track:a".into(),
+                        title: "Song".into(),
+                        duration_ms: 200_000,
+                        ..TrackInfo::default()
+                    })),
+                    now,
+                );
+                app.look = Look::Horizon;
+                app.overlay = Some(overlay.clone());
+                let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                for step in 0..2 {
+                    let at = now + Duration::from_millis(300 * step);
+                    terminal
+                        .draw(|frame| super::draw(frame, &mut app, at))
+                        .unwrap();
+                }
+            }
+        }
+    }
 
     /// Every theme draws at every size, playing and paused, without panicking.
     #[test]

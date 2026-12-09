@@ -18,6 +18,7 @@ use ratatui::layout::{Position, Rect, Size};
 use ratatui_image::protocol::Protocol;
 
 use super::{
+    actions::{self, Action},
     color::Rgb,
     input::Input,
     look::Look,
@@ -85,6 +86,8 @@ pub enum Effect {
     Copy(String),
     SetTitle(String),
     SaveLook(Look),
+    /// Remember that this version's "what's new" was shown.
+    MarkWelcomed,
 }
 
 /// What the right-hand panel shows.
@@ -114,6 +117,13 @@ pub enum Overlay {
         error: Option<String>,
     },
     Help,
+    /// The command palette: everything the player can do, searchable.
+    Palette {
+        input: Input,
+        selected: usize,
+    },
+    /// What's new, shown once after an update.
+    Welcome,
     /// The theme picker. Moving previews; esc goes back to `original`.
     Themes {
         selected: usize,
@@ -462,6 +472,8 @@ pub struct App {
     pub highlight: Highlight,
     /// When the panel last switched between lyrics and the queue.
     pub panel_since: Option<Instant>,
+    /// Show what's new once the player opens.
+    pub welcome_pending: bool,
     liked_cache: HashMap<String, bool>,
     paint_background: bool,
     accent: AccentFade,
@@ -522,6 +534,7 @@ impl App {
             overlay_motion: OverlayMotion::default(),
             highlight: Highlight::default(),
             panel_since: None,
+            welcome_pending: false,
             liked_cache: HashMap::new(),
             paint_background,
             accent: AccentFade::new(DEFAULT_ACCENT),
@@ -638,6 +651,7 @@ impl App {
             Some(Overlay::Library { selected, .. }) => Some(*selected),
             Some(Overlay::Devices { selected }) => Some(*selected),
             Some(Overlay::Themes { selected, .. }) => Some(*selected),
+            Some(Overlay::Palette { selected, .. }) => Some(*selected),
             _ => None,
         };
         self.highlight.follow(selected, now);
@@ -713,7 +727,8 @@ impl App {
             && ((self.look == Look::Wave
                 && self.playback.track.is_some()
                 && (self.playback.is_moving() || !self.bars.at_rest()))
-                || (self.look == Look::Aurora && self.playback.is_playing())
+                || (matches!(self.look, Look::Aurora | Look::Horizon)
+                    && self.playback.is_playing())
                 || (self.look == Look::Cassette && self.spin.is_moving(now))
                 || (self.look == Look::Vinyl
                     && self.spin.is_moving(now)
@@ -728,6 +743,7 @@ impl App {
             || (self.in_player() && self.playback.is_gliding(now))
             || self.overlay_motion.is_animating(now)
             || self.highlight.is_animating(now)
+            || matches!(self.overlay, Some(Overlay::Welcome))
             || self.panel_fade_level(now).is_some()
             || self.notice.as_ref().is_some_and(|n| n.fading(now))
             || matches!(self.playback.status, PlayStatus::Loading)
@@ -825,6 +841,12 @@ impl App {
             ConnectionState::Connected { username } => {
                 self.username = Some(username.clone());
                 self.sign_in_error = None;
+                // What's new, once after an update, when nothing else is open.
+                if self.welcome_pending && self.overlay.is_none() {
+                    self.welcome_pending = false;
+                    self.overlay = Some(Overlay::Welcome);
+                    self.effects.push(Effect::MarkWelcomed);
+                }
             }
             ConnectionState::Reconnecting { .. } => {}
             ConnectionState::SignedOut { message } => {
@@ -846,7 +868,10 @@ impl App {
             self.playback.volume = volume;
             self.on_track_changed(now);
             // Pop-ups that need a connection make no sense on the sign-in screen.
-            if !matches!(self.overlay, Some(Overlay::ClientId { .. } | Overlay::Help)) {
+            if !matches!(
+                self.overlay,
+                Some(Overlay::ClientId { .. } | Overlay::Help | Overlay::Welcome)
+            ) {
                 self.close_overlay(now);
             }
         }
@@ -1247,6 +1272,11 @@ impl App {
 
     fn on_player_key(&mut self, key: KeyEvent, now: Instant) {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Char(':') || (ctrl && key.code == KeyCode::Char('k')) {
+            self.open_palette();
+            return;
+        }
         match key.code {
             KeyCode::Char('q') => self.quit(),
             KeyCode::Char(' ') | KeyCode::Char('k') => self.play_pause(now),
@@ -1408,7 +1438,7 @@ impl App {
                     *selected = step(*selected, Look::ALL.len(), up);
                     self.look = Look::ALL[*selected];
                     self.fade_in = Some((now, LOOK_FADE));
-                } else if let KeyCode::Char(c @ '1'..='7') = key.code {
+                } else if let KeyCode::Char(c @ '1'..='8') = key.code {
                     *selected = usize::from(c as u8 - b'1');
                     if self.look != Look::ALL[*selected] {
                         self.look = Look::ALL[*selected];
@@ -1423,9 +1453,25 @@ impl App {
                     self.close_overlay(now);
                 }
             }
-            Overlay::Help => {
-                if matches!(key.code, KeyCode::Char('?' | 'q') | KeyCode::Enter) {
+            Overlay::Help | Overlay::Welcome => {
+                if key.code == KeyCode::Char(':') {
                     self.close_overlay(now);
+                    self.open_palette();
+                } else if matches!(key.code, KeyCode::Char('?' | 'q') | KeyCode::Enter) {
+                    self.close_overlay(now);
+                }
+            }
+            Overlay::Palette { input, selected } => {
+                let entries = actions::matching(&input.text);
+                if up || down {
+                    *selected = step(*selected, entries.len(), up);
+                } else if key.code == KeyCode::Enter {
+                    if let Some(entry) = entries.get(*selected).cloned() {
+                        self.close_overlay(now);
+                        self.run_action(entry.action, now);
+                    }
+                } else if input.handle(key) {
+                    *selected = 0;
                 }
             }
             Overlay::Search(search) => {
@@ -1784,6 +1830,28 @@ impl App {
         };
     }
 
+    fn open_palette(&mut self) {
+        self.overlay = Some(Overlay::Palette {
+            input: Input::default(),
+            selected: 0,
+        });
+    }
+
+    /// Do what a palette entry says.
+    fn run_action(&mut self, action: Action, now: Instant) {
+        match action {
+            Action::Key(code) => self.on_player_key(KeyEvent::from(code), now),
+            Action::Theme(look) => {
+                if self.look != look {
+                    self.look = look;
+                    self.fade_in = Some((now, LOOK_FADE));
+                }
+                self.effects.push(Effect::SaveLook(look));
+                self.info(format!("{} theme saved.", look.name()), now);
+            }
+        }
+    }
+
     fn open_library(&mut self) {
         // Always refresh: playlists change in other apps.
         self.playlists_error = None;
@@ -1914,6 +1982,12 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
         Duration::from_millis(16)
     } else if app.look == Look::Cassette && app.in_player() && app.spin.is_moving(now) {
         // The reels: smooth, and only the window changes.
+        Duration::from_millis(33)
+    } else if matches!(app.overlay, Some(Overlay::Welcome)) {
+        // The light sweeping across "Ember 1.0".
+        Duration::from_millis(33)
+    } else if playing && app.look == Look::Horizon {
+        // The grid rolls towards you: smooth, at 30 frames a second.
         Duration::from_millis(33)
     } else if playing && app.look == Look::Aurora {
         // The sky drifts slowly; 15 frames a second is plenty.
@@ -2132,6 +2206,71 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.look, Look::Glass);
         assert!(app.take_effects().contains(&Effect::SaveLook(Look::Glass)));
+    }
+
+    #[test]
+    fn command_palette_runs_what_it_finds() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        app.take_effects();
+
+        // ctrl+k opens the palette and doesn't pause.
+        app.on_terminal(
+            TermEvent::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL)),
+            Instant::now(),
+        );
+        assert!(matches!(app.overlay, Some(Overlay::Palette { .. })));
+        assert!(app.take_effects().is_empty());
+        for c in "horizon".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.look, Look::Horizon);
+        assert!(app.overlay.is_none());
+        assert!(
+            app.take_effects()
+                .contains(&Effect::SaveLook(Look::Horizon))
+        );
+
+        // ":" opens it too, and an entry acts like its key.
+        press(&mut app, KeyCode::Char(':'));
+        for c in "next".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(app.take_effects().contains(&Effect::Engine(Command::Next)));
+
+        // Entries that open a pop-up leave it open.
+        press(&mut app, KeyCode::Char(':'));
+        for c in "search".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.overlay, Some(Overlay::Search(_))));
+    }
+
+    #[test]
+    fn whats_new_shows_once_after_connecting() {
+        let mut app = App::new(false, true, true);
+        app.welcome_pending = true;
+        app.on_engine(
+            Event::Connection(ConnectionState::Connected {
+                username: "me".into(),
+            }),
+            Instant::now(),
+        );
+        assert_eq!(app.overlay, Some(Overlay::Welcome));
+        assert!(app.take_effects().contains(&Effect::MarkWelcomed));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.overlay.is_none());
+        // Reconnecting doesn't show it again.
+        app.on_engine(
+            Event::Connection(ConnectionState::Connected {
+                username: "me".into(),
+            }),
+            Instant::now(),
+        );
+        assert!(app.overlay.is_none());
     }
 
     #[test]

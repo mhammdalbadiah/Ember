@@ -15,6 +15,7 @@ use super::widgets;
 use crate::{
     engine::{CatalogItem, CatalogKind},
     tui::{
+        actions::{self, Group},
         app::{App, Overlay, filtered},
         input::Input,
         look::Look,
@@ -200,6 +201,10 @@ pub fn draw(
             );
         }
         Overlay::Help => draw_help(frame, theme, area),
+        Overlay::Palette { input, selected } => {
+            draw_palette(frame, theme, area, input, *selected, glow);
+        }
+        Overlay::Welcome => draw_welcome(frame, app, theme, area, now),
         Overlay::Themes { selected, .. } => draw_themes(frame, app, theme, area, *selected, glow),
     }
 }
@@ -406,43 +411,227 @@ fn selectable<'a>(theme: &Theme, line: Line<'a>, weight: f32, width: u16) -> Lin
     line
 }
 
+/// Every key, grouped, in two columns when there's room. The list is the
+/// command palette's, so the two always agree.
 fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
-    let keys: &[(&str, &str)] = &[
-        ("space  k", "play / pause"),
-        ("n  p", "next / previous"),
-        ("←  →", "seek 5 s (shift: 15 s)"),
-        ("0 – 9", "jump to 0 – 90 %"),
-        ("+  -", "volume (or scroll)"),
-        ("m", "mute"),
-        ("f", "like / unlike the song (♥)"),
-        ("z", "sleep timer: 15 – 90 min, end of song"),
-        ("s", "shuffle"),
-        ("r", "repeat: off, all, one"),
-        ("/", "search"),
-        ("l", "your playlists"),
-        ("L", "play Liked Songs"),
-        ("o", "open a Spotify link (or paste one)"),
-        ("d", "choose a device"),
-        ("tab", "lyrics / up next"),
-        ("t", "theme: Flow, Vinyl, Wave, Glass, Cassette…"),
-        ("click", "buttons, ♥, volume; drag the bar to seek"),
-        ("E", "let Ember play music itself"),
-        ("X", "sign out"),
-        ("q", "quit"),
-    ];
-    let height = keys.len() as u16 + 4;
-    let inner = widgets::modal(frame, theme, widgets::centered(area, 60, height), "Keys");
-    let lines: Vec<Line> = keys
-        .iter()
-        .map(|(k, v)| {
-            Line::from(vec![
-                Span::styled(format!("{k:>10}"), theme.accent_style()),
-                Span::raw("   "),
-                Span::styled(*v, theme.fg(theme.text)),
-            ])
-        })
+    let entries: Vec<actions::Entry> = actions::all()
+        .into_iter()
+        .filter(|e| !e.keys.is_empty())
         .collect();
-    frame.render_widget(Paragraph::new(lines), widgets::inset(inner, 0, 1));
+    let group_lines = |groups: &[Group]| -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        for group in groups {
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(
+                widgets::spaced(&group.name().to_uppercase()),
+                widgets::bold().fg(theme.secondary.mix(theme.text, 0.3).into()),
+            ));
+            for e in entries.iter().filter(|e| e.group == *group) {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{:>6}", e.keys), theme.accent_style()),
+                    Span::raw("   "),
+                    Span::styled(e.label.clone(), theme.fg(theme.text)),
+                ]));
+            }
+        }
+        lines
+    };
+    let two = area.width >= 84;
+    let (left, right) = if two {
+        (
+            group_lines(&[Group::Playback]),
+            group_lines(&[Group::Music, Group::Looks, Group::Ember]),
+        )
+    } else {
+        (group_lines(&Group::ALL), Vec::new())
+    };
+    let rows = left.len().max(right.len()) as u16;
+    let width = if two { 84 } else { 46 };
+    let height = (rows + 6).min(area.height);
+    let inner = widgets::modal(frame, theme, widgets::centered(area, width, height), "Keys");
+    let [body, _, hint] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(widgets::inset(inner, 1, 1));
+    if two {
+        let [l, r] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .areas(body);
+        frame.render_widget(Paragraph::new(left), l);
+        frame.render_widget(Paragraph::new(right), r);
+    } else {
+        frame.render_widget(Paragraph::new(left), body);
+    }
+    hints(
+        frame,
+        theme,
+        hint,
+        &[
+            (":", "command palette"),
+            ("click", "buttons, ♥, volume, the bar"),
+            ("esc", "close"),
+        ],
+    );
+}
+
+/// The command palette: type a few letters of anything Ember can do.
+fn draw_palette(
+    frame: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    input: &Input,
+    selected: usize,
+    glow: &dyn Fn(usize, usize) -> f32,
+) {
+    let entries = actions::matching(&input.text);
+    let height = 20.min(area.height);
+    // Near the top, like a launcher, so the eye starts where you type.
+    let width = 72.min(area.width);
+    let at = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 4,
+        width,
+        height,
+    };
+    let inner = widgets::modal(frame, theme, at, "Command palette");
+    let [field, _, list, hint] = sections(inner);
+    draw_input(
+        frame,
+        theme,
+        field,
+        input,
+        "Type a command: next, vinyl, like, sleep…",
+    );
+    if entries.is_empty() {
+        status(frame, theme, list, "Nothing matches. Try another word.");
+    } else {
+        let rows = list.height as usize;
+        // Keep the chosen row in view.
+        let first = selected.saturating_sub(rows.saturating_sub(1));
+        let mut lines = Vec::new();
+        for (i, e) in entries.iter().enumerate().skip(first).take(rows) {
+            // The bar (2), the group (9) and the key badge (8) around it.
+            let room = (list.width as usize).saturating_sub(2 + 9 + 8);
+            let label = widgets::fit(&e.label, room);
+            let keys = if e.keys.is_empty() {
+                String::new()
+            } else {
+                format!(" {} ", e.keys)
+            };
+            let pad = (room + 8).saturating_sub(label.width() + keys.width());
+            let line = Line::from(vec![
+                Span::styled(
+                    format!("{:<9}", e.group.name()),
+                    theme.fg(theme.secondary.mix(theme.muted, 0.4)),
+                ),
+                Span::styled(label, widgets::bold().fg(theme.text.into())),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(
+                    keys,
+                    theme
+                        .fg(theme.accent)
+                        .bg(theme.surface.mix(theme.accent, 0.18).into()),
+                ),
+            ]);
+            lines.push(selectable(theme, line, glow(i, selected), list.width));
+        }
+        frame.render_widget(Paragraph::new(lines), list);
+    }
+    hints(
+        frame,
+        theme,
+        hint,
+        &[("enter", "run"), ("↑↓", "choose"), ("esc", "close")],
+    );
+}
+
+/// What's new in this release, shown once after an update.
+fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
+    let news: &[(&str, &str)] = &[
+        (
+            "Command palette",
+            "Press : or ctrl+k and type: every action, one search away.",
+        ),
+        (
+            "Horizon theme",
+            "A striped sun in your album's colours over a rolling neon grid.",
+        ),
+        (
+            "New help screen",
+            "Every key on one page, grouped. Press ? any time.",
+        ),
+        (
+            "ember doctor",
+            "Run it in a terminal: checks sign-in, covers, sound, Discord.",
+        ),
+    ];
+    let width = 80.min(area.width);
+    let height = (news.len() as u16 * 3 + 12).min(area.height);
+    let inner = widgets::modal(
+        frame,
+        theme,
+        widgets::centered(area, width, height),
+        "Ember 1.0",
+    );
+    let [title, _, list, hint] = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(widgets::inset(inner, 2, 1));
+    // "1.0" in big letters, lit with the album's colours.
+    {
+        use tui_big_text::{BigText, PixelSize};
+        let text = "Ember 1.0";
+        let w = (text.len() as u16 * 4).min(title.width);
+        let at = widgets::centered(title, w, 4);
+        let big = BigText::builder()
+            .pixel_size(PixelSize::Quadrant)
+            .style(Style::new().fg(theme.text.into()))
+            .lines(vec![Line::from(text)])
+            .build();
+        frame.render_widget(big, at);
+        // A light that sweeps across the letters.
+        let sweep = (now.duration_since(app.started).as_secs_f32() * 0.5).fract();
+        let buf = frame.buffer_mut();
+        for x in at.left()..at.right() {
+            let across = f32::from(x - at.x) / f32::from(at.width.max(1));
+            let shine = (1.0 - ((across - sweep).abs() * 6.0)).max(0.0);
+            let colour = theme
+                .accent
+                .mix(theme.secondary, across)
+                .mix(theme.text, shine * 0.8);
+            for y in at.top()..at.bottom() {
+                buf[(x, y)].set_fg(colour.into());
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for (name, about) in news {
+        lines.push(Line::from(vec![
+            Span::styled("◆ ", theme.fg(theme.accent)),
+            Span::styled(*name, widgets::bold().fg(theme.text.into())),
+        ]));
+        lines.push(Line::styled(
+            format!(
+                "  {}",
+                widgets::fit(about, list.width.saturating_sub(2) as usize)
+            ),
+            theme.fg(theme.subtle),
+        ));
+        lines.push(Line::default());
+    }
+    frame.render_widget(Paragraph::new(lines), list);
+    hints(
+        frame,
+        theme,
+        hint,
+        &[(":", "try the palette"), ("enter", "start listening")],
+    );
 }
 
 /// The theme picker, docked on the right so the player shows the preview.
