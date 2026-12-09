@@ -22,10 +22,13 @@ pub enum Look {
     Aurora,
     /// Just the words: big, calm lyrics and the song along the bottom.
     Focus,
+    /// A striped sun in the album's colours setting over a neon grid that
+    /// rolls towards you while the song plays.
+    Horizon,
 }
 
 impl Look {
-    pub const ALL: [Look; 7] = [
+    pub const ALL: [Look; 8] = [
         Look::Flow,
         Look::Vinyl,
         Look::Wave,
@@ -33,6 +36,7 @@ impl Look {
         Look::Cassette,
         Look::Aurora,
         Look::Focus,
+        Look::Horizon,
     ];
 
     pub fn name(self) -> &'static str {
@@ -44,6 +48,7 @@ impl Look {
             Look::Cassette => "Cassette",
             Look::Aurora => "Aurora",
             Look::Focus => "Focus",
+            Look::Horizon => "Horizon",
         }
     }
 
@@ -56,6 +61,7 @@ impl Look {
             Look::Cassette => "A tape winding from reel to reel as it plays",
             Look::Aurora => "Northern lights in the colours of the album",
             Look::Focus => "Big, calm lyrics and nothing else",
+            Look::Horizon => "A sunset over a neon grid that rolls with the song",
         }
     }
 
@@ -68,6 +74,7 @@ impl Look {
             Look::Cassette => "cassette",
             Look::Aurora => "aurora",
             Look::Focus => "focus",
+            Look::Horizon => "horizon",
         }
     }
 
