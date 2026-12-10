@@ -1,10 +1,63 @@
+<div align="center">
+
+<img src="assets/logo-teal/png/coal-128.png" width="96" alt="Ember logo: a teal glowing coal">
+
 # Ember
 
-A fast, beautiful Spotify player for your terminal, written in Rust. Runs on
-**Fedora (and other Linux), macOS and Windows**.
+**A fast, beautiful Spotify player for your terminal.**
 
-**Ember 1.0 is here:** a command palette (`:`), the new **Horizon** theme,
-a redesigned help screen and `ember doctor`. See [what's new](CHANGELOG.md).
+Album art in real pixels · synced lyrics (right to left too) · eight themes · written in Rust
+
+[![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml)
+![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-00CED1)
+![Fedora, macOS, Windows](https://img.shields.io/badge/runs%20on-Fedora%20·%20macOS%20·%20Windows-555)
+![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust)
+![License: MIT](https://img.shields.io/badge/license-MIT-555)
+
+[Install](#install-step-by-step) · [First start](#first-start-connect-ember-to-spotify) · [Keys](#use) · [Themes](#themes) · [Discord](#show-what-you-play-on-discord) · [Troubleshooting](#troubleshooting) · [What's new](CHANGELOG.md)
+
+<br>
+
+<img src="docs/screenshot-starboy.jpg" alt="Ember playing Starboy by The Weeknd and Daft Punk: the album cover in full colour on the left, the song title in big pixel letters, and synced lyrics on the right with the current line highlighted in the album's red">
+
+<sub><i>Starboy, with the accent colour taken from the cover and the current lyric lit up. On macOS.</i></sub>
+
+<br><br>
+
+<img src="docs/screenshot-fairuz.jpg" alt="Ember playing Fayek Ya Hawa by Fairuz in the Glass theme: frosted panels in the album's warm beige, the cover on the left and Arabic lyrics on the right, read right to left with joined letters">
+
+<sub><i>Fairuz in the Glass theme. Arabic lyrics read right to left with joined letters, even where the terminal doesn't do it.</i></sub>
+
+</div>
+
+<br>
+
+> [!NOTE]
+> **Ember 1.0 is here:** a command palette (`:`), the new **Horizon** theme,
+> a redesigned help screen and `ember doctor`. See [what's new](CHANGELOG.md).
+
+## Highlights
+
+| | |
+|---|---|
+| 🖼️ **Album art in the terminal** | Real pixels in kitty, WezTerm, Ghostty, foot, Konsole, iTerm2 and Windows Terminal (kitty, sixel or iTerm2 protocols); crisp half blocks everywhere else. |
+| 🎨 **Colours that follow the music** | The accent is taken from the cover (k-means clustering) and glides to the next one over a second and a half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`). |
+| 🎤 **Synced lyrics** | From [LRCLIB](https://lrclib.net), highlighted line by line and fading out around the current line. Plain lyrics scroll with the song. |
+| 🌍 **Arabic, Persian and Hebrew** | Lyrics read right to left with joined letters, even in terminals that don't do this themselves (Ghostty, kitty). |
+| 🪄 **Eight themes** | Horizon, Flow, Vinyl, Wave, Glass, Cassette, Aurora and Focus, each with its own layout. Press `t`. See [Themes](#themes). |
+| ⌨️ **Command palette** | Press `:` (or `ctrl+k`) and type a few letters: "vin" for Vinyl, "sleep" for the timer, "like", "next". Every action is one search away, with its key beside it. |
+| ⚡ **Instant skips** | The next song (and its cover, colour and lyrics) is loaded ahead of time, so `n` and `p` change the screen the moment you press them. |
+| 🧈 **Smooth** | Every frame is one synchronized update, so nothing tears. Lyrics glide, toasts fade, and nothing is drawn between changes, so Ember stays near zero CPU while a song plays. |
+| ♥ **Like, sleep timer, mouse** | `f` adds the song to Liked Songs, `z` pauses after 15 to 90 minutes or at the end of the song, and the buttons, heart and volume bar are clickable. Drag the progress bar to scrub. |
+| 🔎 **Search, playlists, queue, devices** | In pop-ups, all from the keyboard. |
+| 🪟 **Fits any pane** | In a small window (a tmux split, a corner of the screen) Ember shows a compact player: the song, the heart and the bar. |
+| 🎮 **Discord status** | Your profile shows *Listening to Ember* with the song and cover. See [Discord](#show-what-you-play-on-discord). |
+| 🧰 **Scriptable** | `ember next`, `ember play daft punk`, `ember status --json` and friends work without opening the player. |
+
+<details>
+<summary><b>More screenshots</b>: Horizon, Wave and Glass</summary>
+
+<br>
 
 ![Ember 1.0 in the Horizon theme: the cover in front of a striped sun in the album's colours, the song on a neon grid floor, synced lyrics on the right](docs/screenshot-horizon.png)
 
@@ -12,52 +65,9 @@ a redesigned help screen and `ember doctor`. See [what's new](CHANGELOG.md).
 
 ![Ember on Fedora in the Glass theme: the cover on the left, synced lyrics on the right, frosted panels in the album's teal](docs/screenshot-glass.png)
 
-**Jump to:** [Install](#install-step-by-step) · [First start](#first-start-connect-ember-to-spotify) · [Update](#update) · [Keys](#use) · [Themes](#themes) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
+</details>
 
-- **Album art in the terminal.** Real pixels in kitty, WezTerm, Ghostty, foot,
-  Konsole, iTerm2 and Windows Terminal (kitty, sixel or iTerm2 protocols);
-  crisp half blocks everywhere else.
-- **Command palette.** Press `:` (or `ctrl+k`) and type a few letters:
-  "vin" for the Vinyl theme, "sleep" for the timer, "like", "next".
-  Everything Ember does is one search away, with its key shown beside it.
-- **Eight themes, eight layouts** (press `t`): **Horizon** sets the cover
-  in front of a striped sun in the album's colours, over a neon grid that
-  rolls towards you while the song plays; **Flow** centres the cover
-  between the songs before and after, with lyrics below; **Vinyl** puts
-  your album on a record turning slowly and smoothly on the right, lyrics
-  on the left; **Wave** sets the cover and song side by side on a stage
-  above the lyrics, with a warm glow and bars along the bottom; **Glass**
-  lays frosted panels over a blur of the album art; **Cassette** winds a
-  tape from reel to reel as the song plays; **Aurora** hangs northern
-  lights in the album's colours over the screen; **Focus** leaves only big,
-  calm lyrics and the song along the bottom. Switching themes or
-  songs fades in softly. See [Themes](#themes).
-- **Colours that follow the music.** The accent colour is taken from the
-  cover (k-means clustering) and glides to the next one over a second and a
-  half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`).
-- **Instant skips.** The next song (and its cover, colour and lyrics) is
-  loaded ahead of time, so `n` and `p` change the screen the moment you
-  press them.
-- **Arabic, Persian and Hebrew lyrics** read right to left with joined
-  letters, even in terminals that don't do this themselves (Ghostty, kitty).
-- **Synced lyrics** from [LRCLIB](https://lrclib.net), highlighted line by
-  line and fading out around the current line. Plain lyrics scroll with the
-  song.
-- **Search, playlists, queue and devices** in pop-ups, all from the keyboard.
-- **Smooth.** Every frame reaches the terminal as one synchronized update,
-  so covers and text never tear. Held keys and mouse drags are batched into
-  one frame, lyrics glide up line by line, and toasts fade in and out. The
-  clock, progress bar and lyrics change exactly on time, and nothing is
-  drawn in between, so Ember stays near zero CPU while a song plays.
-- **Like songs, sleep timer, mouse.** `f` adds the song to Liked Songs (♥),
-  `z` pauses after 15 to 90 minutes or at the end of the song, and the
-  buttons, heart and volume bar are clickable. Drag the progress bar to scrub.
-- **Fits any pane.** In a small window (a tmux split, a corner of the
-  screen) Ember shows a compact player: the song, the heart and the bar.
-- **Scriptable.** `ember next`, `ember play daft punk`, `ember status --json`
-  and friends work without opening the player.
-
-### How Ember plays music
+## How Ember plays music
 
 > **Short version:** Ember tries to play music itself. Spotify blocks that
 > for many newer accounts, and then Ember quietly uses the official Spotify
