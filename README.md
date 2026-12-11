@@ -8,7 +8,7 @@
 
 Album art in real pixels · synced lyrics (right to left too) · eight themes · written in Rust
 
-[![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml)
+[![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml?query=branch%3Amain)
 ![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-00CED1)
 ![Fedora, macOS, Windows](https://img.shields.io/badge/runs%20on-Fedora%20·%20macOS%20·%20Windows-555)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust)
