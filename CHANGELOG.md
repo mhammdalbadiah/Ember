@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 — 2026-12-14
+
+### Fixed
+
+- Ember no longer crashes when Spotify reports nothing playing and an empty
+  queue ("removal index (is 0) should be < len (is 0)").
+- If Ember ever does crash, the terminal is put back fully (mouse and paste
+  modes too) and a short message says where the log with the details is,
+  instead of Rust's raw panic text.
+
 ## 1.0.0 — 2026-12-09
 
 Ember's first stable release.

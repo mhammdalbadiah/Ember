@@ -3,7 +3,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
+
+/// Where this run logs, for the crash message.
+static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 const LOG_FILE: &str = "ember.log";
 const PREVIOUS_LOG_FILE: &str = "ember.previous.log";
@@ -34,6 +38,7 @@ pub fn init(log_dir: &Path, fresh: bool) -> Option<PathBuf> {
     let logged_to = match file {
         Ok(file) => {
             builder.target(env_logger::Target::Pipe(Box::new(file)));
+            let _ = LOG_PATH.set(path.clone());
             Some(path)
         }
         Err(_) => {
@@ -50,14 +55,51 @@ pub fn init(log_dir: &Path, fresh: bool) -> Option<PathBuf> {
 /// terminal: a background thread that panics (librespot's audio thread when
 /// the sound output won't open, say) is handled by Ember, and printing over
 /// the player would garble the screen.
+///
+/// A main-thread panic puts the terminal back (ratatui's own hook leaves
+/// mouse capture and bracketed paste on) and prints a short message that
+/// says where the details are, instead of Rust's raw dump. Set
+/// `RUST_BACKTRACE=1` to get the full dump as well.
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed");
-        log::error!("panic in thread '{name}': {info}");
-        if name == "main" {
-            default(info);
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        log::error!("panic in thread '{name}': {info}\n{backtrace}");
+        if name != "main" {
+            return;
         }
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::event::DisableMouseCapture,
+            crossterm::event::DisableBracketedPaste,
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show,
+        );
+        let _ = crossterm::terminal::disable_raw_mode();
+        if std::env::var_os("RUST_BACKTRACE").is_some() {
+            default(info);
+            return;
+        }
+        let place = info
+            .location()
+            .map(|l| format!(" at {}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let what = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        eprintln!("\nEmber hit a bug and had to close{place}. Sorry about that.");
+        if !what.is_empty() {
+            eprintln!("  {what}");
+        }
+        match LOG_PATH.get() {
+            Some(path) => eprintln!("Details are in {}", path.display()),
+            None => eprintln!("Run with RUST_BACKTRACE=1 for details."),
+        }
+        eprintln!("Please report it at https://github.com/mhammdalbadiah/Ember/issues");
     }));
 }
