@@ -969,14 +969,15 @@ impl App {
         }
         // The queue moves up by one when the new song was next in it.
         let new_uri = self.playback.track.as_ref().map(|t| t.uri.clone());
-        self.queue = self
-            .queue
-            .take()
-            .filter(|q| q.first().map(|t| &t.uri) == new_uri.as_ref())
-            .map(|mut q| {
+        self.queue = self.queue.take().map(|mut q| {
+            // Only when a song is playing and it's the first in line: an
+            // empty queue with nothing playing must not shift (that
+            // removed from an empty list and crashed Ember).
+            if new_uri.is_some() && q.first().map(|t| &t.uri) == new_uri.as_ref() {
                 q.remove(0);
-                q
-            });
+            }
+            q
+        });
         let Some(track) = self.playback.track.clone() else {
             self.liked = None;
             self.cover = None;
@@ -2173,6 +2174,16 @@ mod tests {
         press(&mut app, KeyCode::Char('p'));
         assert_eq!(uri(&app), "spotify:track:a");
         assert!(app.playback.position(Instant::now()) < 1_000);
+    }
+
+    #[test]
+    fn stopping_with_an_empty_queue_does_not_crash() {
+        let mut app = connected();
+        playing(&mut app, "spotify:track:a");
+        app.on_engine(Event::Queue(Vec::new()), Instant::now());
+        app.playback.track = None;
+        app.on_track_changed(Instant::now());
+        assert_eq!(app.queue.as_ref().map(Vec::len), Some(0));
     }
 
     #[test]
