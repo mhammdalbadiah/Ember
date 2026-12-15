@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2 — 2026-12-15
+
+### Fixed
+
+- Shortcuts work with the Arabic keyboard layout active, with no need to
+  switch to English: each key does what it does on a US layout (`م` is `l`,
+  `ن` is `k`). Text typed into search and other fields stays as typed.
+
 ## 1.0.1 — 2026-12-14
 
 ### Fixed
