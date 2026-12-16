@@ -10,6 +10,7 @@ mod art;
 mod bidi;
 mod color;
 mod input;
+mod keymap;
 mod kitty;
 mod logo;
 mod look;

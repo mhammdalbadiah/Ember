@@ -21,6 +21,7 @@ use super::{
     actions::{self, Action},
     color::Rgb,
     input::Input,
+    keymap,
     look::Look,
     lyrics::Lyrics,
     media::{self, Cover, Loaded, Picture},
@@ -1257,6 +1258,17 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent, now: Instant) {
+        let typing = matches!(
+            self.overlay,
+            Some(
+                Overlay::Search(_)
+                    | Overlay::Library { .. }
+                    | Overlay::Link { .. }
+                    | Overlay::ClientId { .. }
+                    | Overlay::Palette { .. }
+            )
+        );
+        let key = keymap::shortcut(key, typing);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(key.code, KeyCode::Char('c')) {
             self.quit();
@@ -2319,6 +2331,38 @@ mod tests {
                 Effect::Engine(Command::Seek(100_000)),
             ]
         );
+    }
+
+    #[test]
+    fn arabic_layout_keys_control_the_player() {
+        let mut app = connected();
+        app.on_engine(
+            Event::Playback(PlaybackUpdate::Track(track("spotify:track:a"))),
+            Instant::now(),
+        );
+        app.on_engine(Event::Playback(PlaybackUpdate::Playing), Instant::now());
+        app.take_effects();
+
+        // ى is n, س is s, ٥ is 5.
+        press(&mut app, KeyCode::Char('ى'));
+        press(&mut app, KeyCode::Char('س'));
+        press(&mut app, KeyCode::Char('٥'));
+        assert_eq!(
+            app.take_effects(),
+            vec![
+                Effect::Engine(Command::Next),
+                Effect::Engine(Command::SetShuffle(true)),
+                Effect::Engine(Command::Seek(100_000)),
+            ]
+        );
+
+        // ظ is /, which opens search; Arabic typed there stays Arabic.
+        press(&mut app, KeyCode::Char('ظ'));
+        press(&mut app, KeyCode::Char('م'));
+        let Some(Overlay::Search(search)) = &app.overlay else {
+            panic!("search should be open");
+        };
+        assert_eq!(search.input.text, "م");
     }
 
     #[test]
