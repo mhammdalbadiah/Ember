@@ -18,8 +18,8 @@ pub enum Action {
 pub struct Entry {
     pub group: Group,
     pub label: String,
-    /// The key that does it, as shown.
-    pub keys: &'static str,
+    /// The key that does it, as shown (the one from `config.toml` if changed).
+    pub keys: String,
     /// Other words it's found by.
     pub also: &'static str,
     pub action: Action,
@@ -47,10 +47,11 @@ impl Group {
 }
 
 fn key(group: Group, keys: &'static str, label: &str, also: &'static str, code: KeyCode) -> Entry {
+    let keys = super::bindings::current().shown(code).unwrap_or(keys);
     Entry {
         group,
         label: label.to_owned(),
-        keys,
+        keys: keys.to_owned(),
         also,
         action: Action::Key(code),
     }
@@ -152,7 +153,7 @@ pub fn all() -> Vec<Entry> {
         list.push(Entry {
             group: Looks,
             label: format!("Theme: {}", look.name()),
-            keys: "",
+            keys: String::new(),
             also: look.blurb(),
             action: Action::Theme(look),
         });

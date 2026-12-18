@@ -19,6 +19,7 @@ use ratatui_image::protocol::Protocol;
 
 use super::{
     actions::{self, Action},
+    bindings,
     color::Rgb,
     input::Input,
     keymap,
@@ -1277,7 +1278,10 @@ impl App {
         if self.overlay.is_some() {
             self.on_overlay_key(key, now);
         } else if self.in_player() {
-            self.on_player_key(key, now);
+            // Keys changed in config.toml become the player's own keys.
+            if let Some(key) = bindings::current().translate(key) {
+                self.on_player_key(key, now);
+            }
         } else {
             self.on_sign_in_key(key);
         }
@@ -1660,6 +1664,61 @@ impl App {
         self.effects.push(Effect::Engine(command));
     }
 
+    /// A press in the system's media controls or a media key.
+    pub fn on_media_control(&mut self, control: crate::media_controls::Control, now: Instant) {
+        use crate::media_controls::Control as C;
+        if !self.is_connected() {
+            return;
+        }
+        let playing = matches!(
+            self.playback.status,
+            PlayStatus::Playing | PlayStatus::Loading
+        );
+        match control {
+            C::Toggle => self.play_pause(now),
+            C::Play if !playing => self.play_pause(now),
+            C::Pause | C::Stop if playing => {
+                self.playback.toggle_optimistic(now);
+                self.command(Command::Pause);
+            }
+            C::Play | C::Pause | C::Stop => {}
+            C::Next => self.skip_next(now),
+            C::Previous => self.skip_previous(now),
+            C::SeekBy(ms) => self.seek_by(ms, now),
+            C::SetPosition(ms) => {
+                if self.playback.track.is_some() {
+                    let ms = self.playback.seek(i64::from(ms), now);
+                    self.command(Command::Seek(ms));
+                }
+            }
+            C::SetVolume(level) => {
+                self.muted_volume = None;
+                self.set_volume((level.clamp(0.0, 1.0) * 100.0).round() as u8);
+            }
+            C::SetShuffle(on) => {
+                self.playback.shuffle = on;
+                self.command(Command::SetShuffle(on));
+            }
+            C::SetRepeat(mode) => {
+                self.playback.repeat = mode;
+                self.command(Command::SetRepeat(mode));
+            }
+            C::OpenUri(uri) => match SpotifyLink::parse(&uri) {
+                Ok(link) => {
+                    self.playback.status = PlayStatus::Loading;
+                    self.command(Command::PlayLink(link));
+                }
+                Err(_) => self.error(format!("Not a Spotify link: {uri}"), now),
+            },
+        }
+    }
+
+    /// Something the person should fix (config.toml, Last.fm), shown as
+    /// an error toast.
+    pub fn problem(&mut self, text: String, now: Instant) {
+        self.error(text, now);
+    }
+
     fn play_pause(&mut self, now: Instant) {
         if self.is_connected() {
             self.playback.toggle_optimistic(now);
@@ -1997,7 +2056,7 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
         // The reels: smooth, and only the window changes.
         Duration::from_millis(33)
     } else if matches!(app.overlay, Some(Overlay::Welcome)) {
-        // The light sweeping across "Ember 1.0".
+        // The light sweeping across "Ember 1.1".
         Duration::from_millis(33)
     } else if playing && app.look == Look::Horizon {
         // The grid rolls towards you: smooth, at 30 frames a second.

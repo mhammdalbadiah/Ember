@@ -139,8 +139,25 @@ pub enum Cmd {
     /// own Discord application; no argument says whether it's on.
     Discord { setting: Option<String> },
     /// Check that everything is set up: sign-in, Spotify, covers, sound,
-    /// Discord. Prints what's wrong and how to fix it.
+    /// Discord, config.toml, Last.fm. Prints what's wrong and how to fix it.
     Doctor,
+    /// Show where config.toml is (theme, keys, media controls, Last.fm),
+    /// making a commented one if there's none.
+    Config {
+        /// Open it in your editor ($VISUAL or $EDITOR).
+        #[arg(long)]
+        edit: bool,
+    },
+    /// Scrobble to Last.fm: `login` signs in once, `logout` forgets it; no
+    /// argument says whether it's on. Needs your own Last.fm API account
+    /// in config.toml.
+    Lastfm { action: Option<LastfmAction> },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum LastfmAction {
+    Login,
+    Logout,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -262,6 +279,8 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
         Cmd::Login => return login(&config, &http).await,
         Cmd::Discord { setting } => return discord(&config, setting.as_deref()),
         Cmd::Doctor => return doctor(&config, http).await,
+        Cmd::Config { edit } => return edit_config(&config, edit),
+        Cmd::Lastfm { action } => return lastfm(&config, http, action).await,
         Cmd::Logout => {
             token::delete(&config.paths.token_file()).await;
             println!("Signed out.");
@@ -330,7 +349,12 @@ async fn run(command: Cmd, config: AppConfig) -> Result {
             }
             Ok(())
         }
-        Cmd::Login | Cmd::Logout | Cmd::Discord { .. } | Cmd::Doctor => {
+        Cmd::Login
+        | Cmd::Logout
+        | Cmd::Discord { .. }
+        | Cmd::Doctor
+        | Cmd::Config { .. }
+        | Cmd::Lastfm { .. } => {
             unreachable!("handled above")
         }
     }
@@ -556,6 +580,80 @@ async fn doctor(config: &AppConfig, http: reqwest::Client) -> Result {
         }
     }
 
+    // config.toml.
+    let file = config.settings_file.display().to_string();
+    let mut config_problems = settings_problems(config);
+    if !config.settings_file.exists() {
+        report(
+            Check::Note,
+            "Config",
+            &format!("none (optional). `ember config` makes {file}"),
+        );
+    } else if config_problems.is_empty() {
+        report(Check::Good, "Config", &file);
+    } else {
+        problems += 1;
+        report(Check::Problem, "Config", &file);
+        for problem in config_problems.drain(..) {
+            println!("{:19}{problem}", "");
+        }
+    }
+
+    // Media keys.
+    if !config.settings.media_controls() {
+        report(Check::Note, "Media keys", "off (media_controls = false)");
+    } else if cfg!(target_os = "macos") {
+        report(
+            Check::Good,
+            "Media keys",
+            "on: Now Playing and the media keys",
+        );
+    } else if cfg!(unix) {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+            report(
+                Check::Good,
+                "Media keys",
+                "on: MPRIS (the desktop's media widget, playerctl)",
+            );
+        } else {
+            report(
+                Check::Note,
+                "Media keys",
+                "no desktop session bus here (e.g. over SSH), so no media widget",
+            );
+        }
+    } else {
+        report(
+            Check::Note,
+            "Media keys",
+            "not on Windows yet; the Spotify app takes them when it plays",
+        );
+    }
+
+    // Last.fm.
+    use crate::lastfm::Setup;
+    match crate::lastfm::setup(&config.settings.lastfm, &config.paths.lastfm_file()) {
+        Setup::NoApiAccount => report(
+            Check::Note,
+            "Last.fm",
+            "off (add your API account to config.toml to scrobble)",
+        ),
+        Setup::Paused => report(Check::Note, "Last.fm", "paused (enabled = false)"),
+        Setup::NotSignedIn => {
+            problems += 1;
+            report(
+                Check::Problem,
+                "Last.fm",
+                "API account set, but not signed in. Run `ember lastfm login`.",
+            );
+        }
+        Setup::On(session) => report(
+            Check::Good,
+            "Last.fm",
+            &format!("scrobbling as {}", session.name),
+        ),
+    }
+
     report(
         Check::Good,
         "Logs",
@@ -570,6 +668,169 @@ async fn doctor(config: &AppConfig, http: reqwest::Client) -> Result {
             "{problems} problem{} found (marked ✗ above).",
             if problems == 1 { "" } else { "s" }
         )))
+    }
+}
+
+/// Everything wrong with config.toml.
+fn settings_problems(config: &AppConfig) -> Vec<String> {
+    match &config.settings_problem {
+        Some(problem) => vec![problem.clone()],
+        None => tui::settings_problems(&config.settings)
+            .into_iter()
+            .map(|p| p.trim_start_matches("config.toml: ").to_owned())
+            .collect(),
+    }
+}
+
+/// `ember config`: where the file is, made from the template if missing.
+fn edit_config(config: &AppConfig, edit: bool) -> Result {
+    let file = &config.settings_file;
+    if !file.exists() {
+        file.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(file, crate::settings::TEMPLATE))
+            .map_err(|e| Failure::Message(format!("can't write {}: {e}", file.display())))?;
+        println!("Made {} with every setting, all off.", file.display());
+    } else {
+        println!("{}", file.display());
+    }
+    let problems = settings_problems(config);
+    for problem in &problems {
+        println!("  ✗ {problem}");
+    }
+    if !edit {
+        if problems.is_empty() {
+            println!("Edit it, then restart Ember. `ember config --edit` opens it.");
+        }
+        return Ok(());
+    }
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .ok()
+        .filter(|e| !e.trim().is_empty());
+    match editor {
+        Some(editor) => {
+            // "code --wait" and similar: the first word is the program.
+            let mut words = editor.split_whitespace();
+            let program = words.next().unwrap_or_default();
+            let status = std::process::Command::new(program)
+                .args(words)
+                .arg(file)
+                .status()
+                .map_err(|e| Failure::Message(format!("can't start {program}: {e}")))?;
+            if !status.success() {
+                return Err(Failure::Message(format!("{program} exited with {status}")));
+            }
+            // Check what was saved.
+            let (settings, problem) = crate::settings::Settings::load(file);
+            let mut after = problem.into_iter().collect::<Vec<_>>();
+            after.extend(
+                tui::settings_problems(&settings)
+                    .into_iter()
+                    .map(|p| p.trim_start_matches("config.toml: ").to_owned()),
+            );
+            if after.is_empty() {
+                println!("Looks good. Restart Ember to use it.");
+            }
+            for problem in after {
+                println!("  ✗ {problem}");
+            }
+            Ok(())
+        }
+        None => open::that_detached(file)
+            .map_err(|e| Failure::Message(format!("can't open it ({e}); set $EDITOR"))),
+    }
+}
+
+/// `ember lastfm`: sign in, sign out, or say how scrobbling is set up.
+async fn lastfm(config: &AppConfig, http: reqwest::Client, action: Option<LastfmAction>) -> Result {
+    use crate::lastfm::{API_ACCOUNT_URL, Client, LastfmError, Session, Setup};
+    let session_file = config.paths.lastfm_file();
+    let settings = &config.settings.lastfm;
+    let how_to = || {
+        format!(
+            "To scrobble, make a Last.fm API account (free, takes a minute) at\n  {API_ACCOUNT_URL}\n\
+             then put its key and secret in {}:\n\n  [lastfm]\n  api_key    = \"...\"\n  api_secret = \"...\"\n\n\
+             and run `ember lastfm login`.",
+            config.settings_file.display()
+        )
+    };
+    match action {
+        None => {
+            match crate::lastfm::setup(settings, &session_file) {
+                Setup::NoApiAccount => println!("Last.fm scrobbling is off.\n\n{}", how_to()),
+                Setup::Paused => println!(
+                    "Last.fm scrobbling is paused (enabled = false in {}).",
+                    config.settings_file.display()
+                ),
+                Setup::NotSignedIn => {
+                    println!(
+                        "Your Last.fm API account is set. Run `ember lastfm login` to sign in."
+                    )
+                }
+                Setup::On(session) => println!(
+                    "Scrobbling to Last.fm as {}. `ember lastfm logout` stops it.",
+                    session.name
+                ),
+            }
+            Ok(())
+        }
+        Some(LastfmAction::Logout) => {
+            match std::fs::remove_file(&session_file) {
+                Ok(()) => println!("Signed out of Last.fm. Nothing more will be scrobbled."),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    println!("Not signed in to Last.fm.")
+                }
+                Err(e) => return Err(Failure::Message(format!("can't sign out: {e}"))),
+            }
+            Ok(())
+        }
+        Some(LastfmAction::Login) => {
+            let Some((api_key, secret)) = settings.credentials() else {
+                println!("{}", how_to());
+                return Err(Failure::Message(
+                    "no Last.fm API account in config.toml yet.".into(),
+                ));
+            };
+            let client = Client::new(http, api_key, secret);
+            let token = client
+                .token()
+                .await
+                .map_err(|e| Failure::Message(e.to_string()))?;
+            let url = client.approve_url(&token);
+            println!("Approve Ember in your browser:\n  {url}\n");
+            if open::that_detached(&url).is_err() {
+                println!("(Open the link above yourself.)");
+            }
+            println!("Waiting for you to click \"Yes, allow access\"…");
+            // The token lasts an hour; five minutes of waiting is plenty.
+            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let session: Session = loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                match client.session(&token).await {
+                    Ok(session) => break session,
+                    Err(LastfmError::NotApproved | LastfmError::Later(_))
+                        if std::time::Instant::now() < deadline => {}
+                    Err(LastfmError::NotApproved) => {
+                        return Err(Failure::Message(
+                            "not approved in time. Run `ember lastfm login` again.".into(),
+                        ));
+                    }
+                    Err(e) => return Err(Failure::Message(e.to_string())),
+                }
+            };
+            session
+                .save(&session_file)
+                .map_err(|e| Failure::Message(format!("can't save the sign-in: {e}")))?;
+            println!(
+                "Signed in as {}. Ember scrobbles what you play from now on.",
+                session.name
+            );
+            if settings.paused() {
+                println!("(It's paused: remove `enabled = false` from config.toml to start.)");
+            }
+            Ok(())
+        }
     }
 }
 

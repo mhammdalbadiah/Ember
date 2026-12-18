@@ -8,6 +8,7 @@ mod actions;
 mod app;
 mod art;
 mod bidi;
+mod bindings;
 mod color;
 mod input;
 mod keymap;
@@ -53,6 +54,7 @@ use self::{
 use crate::{
     config::AppConfig,
     engine::{self, Event},
+    media_controls::{self, Control},
 };
 
 /// How long to let the engine shut down cleanly when quitting.
@@ -103,6 +105,37 @@ impl Default for Options {
 
 /// Run the player until the user quits.
 pub fn run(config: AppConfig, options: Options) -> io::Result<()> {
+    let media = (config.settings.media_controls() && media_controls::SUPPORTED)
+        .then(media_controls::channels);
+    #[cfg(target_os = "macos")]
+    if let Some((updater, presses, host)) = media {
+        // macOS hands the media keys to the main thread's event loop, so
+        // the player moves to a thread of its own and the main thread
+        // runs that loop until the player closes.
+        let player = std::thread::Builder::new()
+            .name(crate::logging::PLAYER_THREAD.into())
+            .spawn(move || run_player(config, options, Some((updater, presses)), None))?;
+        host.run_main_thread(|| player.is_finished());
+        return player
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the player stopped unexpectedly")));
+    }
+    let (link, host) = match media {
+        Some((updater, presses, host)) => (Some((updater, presses)), Some(host)),
+        None => (None, None),
+    };
+    run_player(config, options, link, host)
+}
+
+/// The player's end of the system media controls.
+type MediaLink = (media_controls::Updater, mpsc::UnboundedReceiver<Control>);
+
+fn run_player(
+    config: AppConfig,
+    options: Options,
+    media: Option<MediaLink>,
+    host: Option<media_controls::Host>,
+) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("ember-ui")
@@ -118,7 +151,10 @@ pub fn run(config: AppConfig, options: Options) -> io::Result<()> {
     // Ask the terminal which image protocol it speaks before reading input.
     let picker = make_picker(options.images);
 
-    let result = runtime.block_on(event_loop(&mut terminal, config, options, picker));
+    if let Some(host) = host {
+        runtime.spawn(host.serve());
+    }
+    let result = runtime.block_on(event_loop(&mut terminal, config, options, picker, media));
 
     if options.mouse {
         let _ = execute!(io::stdout(), DisableMouseCapture);
@@ -133,8 +169,27 @@ async fn event_loop(
     config: AppConfig,
     options: Options,
     picker: Option<Picker>,
+    media: Option<MediaLink>,
 ) -> io::Result<()> {
     let custom_client_id = config.uses_custom_client_id();
+    // config.toml: keys, theme, and anything in it that couldn't be used.
+    let (keys, mut problems) = bindings::Bindings::from_settings(&config.settings.keys);
+    bindings::configure(keys);
+    problems.extend(
+        config
+            .settings_problem
+            .iter()
+            .map(|p| format!("config.toml {p}")),
+    );
+    let configured_look = config.settings.theme.as_deref().and_then(Look::parse);
+    problems.extend(theme_problem(&config.settings));
+    let (mut media_updater, mut media_presses) = match media {
+        Some((updater, presses)) => (Some(updater), Some(presses)),
+        None => (None, None),
+    };
+    // Problems the background tasks want the person to see.
+    let (notice_tx, mut notice_rx) = mpsc::unbounded_channel::<String>();
+    let mut scrobbler = start_scrobbler(&config, notice_tx, &mut problems);
     let theme_file = config.paths.theme_file();
     let welcomed_file = config.paths.welcomed_file();
     // The song on the Discord profile, when Discord is set up.
@@ -155,7 +210,10 @@ async fn event_loop(
         media.covers_enabled(),
         options.paint_background,
     );
-    app.look = options.look.unwrap_or_else(|| Look::load(&theme_file));
+    app.look = options
+        .look
+        .or(configured_look)
+        .unwrap_or_else(|| Look::load(&theme_file));
     app.graphics = media.graphics_protocol().is_some();
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
     app.logo_animated = !app.cover_blocks_overlays;
@@ -210,6 +268,10 @@ async fn event_loop(
                 None => break,
             },
             Some(loaded) = loaded_rx.recv() => app.on_loaded(loaded, Instant::now()),
+            Some(control) = recv_opt(&mut media_presses) => {
+                app.on_media_control(control, Instant::now());
+            }
+            Some(text) = notice_rx.recv() => app.problem(text, Instant::now()),
             _ = sleep_opt(wake) => app.on_tick(Instant::now()),
         }
         // Take everything else that's already waiting (a held key, a burst
@@ -269,8 +331,20 @@ async fn event_loop(
                 }
             }
         }
+        let now = Instant::now();
         if let Some(presence) = presence.as_mut() {
-            show_on_discord(presence, &app.playback, Instant::now());
+            show_on_discord(presence, &app.playback, now);
+        }
+        if let Some(updater) = media_updater.as_mut() {
+            updater.show(media_state(&app, now));
+        }
+        if let Some(scrobbler) = scrobbler.as_mut() {
+            scrobbler.observe(&app.playback, now);
+        }
+        // Problems in config.toml, once the player is on screen (the
+        // sign-in screen has its own messages).
+        if !problems.is_empty() && app.in_player() {
+            app.problem(std::mem::take(&mut problems).join(" · "), now);
         }
         if app.wants_to_listen() {
             if listener.is_none() && !listen_failed {
@@ -317,7 +391,7 @@ pub fn graphics_guess() -> &'static str {
 }
 
 /// The release whose "what's new" Ember shows once.
-const WELCOME_RELEASE: &str = "1.0";
+const WELCOME_RELEASE: &str = "1.1";
 
 /// Whether this release's "what's new" hasn't been shown yet.
 fn should_welcome(path: &std::path::Path) -> bool {
@@ -359,6 +433,139 @@ fn show_on_discord(
         _ => None,
     };
     presence.show(playing);
+}
+
+/// What the system's media controls should show.
+fn media_state(app: &App, now: Instant) -> media_controls::State {
+    use media_controls::{Song, State, Status};
+    use playback::PlayStatus;
+    let playback = &app.playback;
+    let status = match (playback.status, &playback.track) {
+        (_, None) => Status::Stopped,
+        (PlayStatus::Playing | PlayStatus::Loading, _) => Status::Playing,
+        (PlayStatus::Paused, _) => Status::Paused,
+        _ => Status::Stopped,
+    };
+    State {
+        song: playback.track.as_ref().map(|t| Song {
+            uri: t.uri.clone(),
+            title: t.title.clone(),
+            artists: t.artists.clone(),
+            album: t.album.clone(),
+            art_url: t.art_url.clone(),
+            duration_ms: t.duration_ms,
+        }),
+        status,
+        position_ms: playback.position(now),
+        at: now,
+        volume: playback.volume,
+        shuffle: playback.shuffle,
+        repeat: playback.repeat,
+        ember_plays: app
+            .devices
+            .iter()
+            .any(|d| d.is_active && d.name == crate::config::DEVICE_NAME),
+    }
+}
+
+/// Feeds Last.fm what plays.
+struct Scrobbler {
+    tracker: crate::lastfm::Tracker,
+    events: mpsc::UnboundedSender<crate::lastfm::Event>,
+}
+
+impl Scrobbler {
+    fn observe(&mut self, playback: &playback::Playback, now: Instant) {
+        use playback::PlayStatus;
+        if playback.status == PlayStatus::Loading {
+            return;
+        }
+        let track = playback.track.as_ref().map(|t| crate::lastfm::Track {
+            uri: t.uri.clone(),
+            artist: t.artists.first().cloned().unwrap_or_default(),
+            title: t.title.clone(),
+            album: t.album.clone(),
+            duration_ms: t.duration_ms,
+        });
+        // Last.fm needs an artist; podcasts without one aren't scrobbled.
+        let track = track.filter(|t| !t.artist.is_empty() && !t.title.is_empty());
+        let playing = playback.status == PlayStatus::Playing;
+        let unix_now = crate::presence::unix_ms() / 1000;
+        for event in self.tracker.observe(
+            track.as_ref(),
+            playing,
+            playback.position(now),
+            now,
+            unix_now,
+        ) {
+            let _ = self.events.send(event);
+        }
+    }
+}
+
+/// Start Last.fm scrobbling when config.toml and `ember lastfm login`
+/// have set it up.
+fn start_scrobbler(
+    config: &AppConfig,
+    notices: mpsc::UnboundedSender<String>,
+    problems: &mut Vec<String>,
+) -> Option<Scrobbler> {
+    use crate::lastfm::{self, Setup};
+    let settings = &config.settings.lastfm;
+    match lastfm::setup(settings, &config.paths.lastfm_file()) {
+        Setup::NoApiAccount | Setup::Paused => None,
+        Setup::NotSignedIn => {
+            problems.push("Last.fm: run `ember lastfm login` once to start scrobbling".into());
+            None
+        }
+        Setup::On(session) => {
+            let (api_key, secret) = settings.credentials()?;
+            let http = reqwest::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .user_agent(concat!("Ember/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .ok()?;
+            let client = lastfm::Client::new(http, api_key, secret);
+            let (events, rx) = mpsc::unbounded_channel();
+            tokio::spawn(lastfm::run(
+                client,
+                session,
+                config.paths.lastfm_queue_file(),
+                rx,
+                notices,
+            ));
+            Some(Scrobbler {
+                tracker: lastfm::Tracker::default(),
+                events,
+            })
+        }
+    }
+}
+
+/// Wait for the next press, or forever when there are no media controls.
+async fn recv_opt<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What's wrong with the theme and keys in config.toml, for `ember doctor`.
+pub fn settings_problems(settings: &crate::settings::Settings) -> Vec<String> {
+    let (_, mut problems) = bindings::Bindings::from_settings(&settings.keys);
+    problems.extend(theme_problem(settings));
+    problems
+}
+
+fn theme_problem(settings: &crate::settings::Settings) -> Option<String> {
+    let name = settings.theme.as_deref()?;
+    Look::parse(name).is_none().then(|| {
+        let names: Vec<&str> = Look::ALL.iter().map(|l| l.name()).collect();
+        format!(
+            "config.toml: no theme called '{name}' (try {})",
+            names.join(", ").to_lowercase()
+        )
+    })
 }
 
 /// Events taken at once before a redraw.

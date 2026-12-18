@@ -552,20 +552,20 @@ fn draw_palette(
 fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
     let news: &[(&str, &str)] = &[
         (
-            "Command palette",
-            "Press : or ctrl+k and type: every action, one search away.",
+            "Media keys",
+            "Play, pause and skip from your keyboard, headphones or the desktop's player widget.",
         ),
         (
-            "Horizon theme",
-            "A striped sun in your album's colours over a rolling neon grid.",
+            "Your keys, your theme",
+            "Run `ember config` for a settings file: the theme Ember opens with, and any key moved.",
         ),
         (
-            "New help screen",
-            "Every key on one page, grouped. Press ? any time.",
+            "Last.fm",
+            "Scrobble what you play with your own API account. See `ember lastfm`.",
         ),
         (
-            "ember doctor",
-            "Run it in a terminal: checks sign-in, covers, sound, Discord.",
+            "One-line install",
+            "Ready-made downloads for macOS, Linux and Windows: no more building.",
         ),
     ];
     let width = 80.min(area.width);
@@ -574,7 +574,7 @@ fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
         frame,
         theme,
         widgets::centered(area, width, height),
-        "Ember 1.0",
+        "Ember 1.1",
     );
     let [title, _, list, hint] = Layout::vertical([
         Constraint::Length(4),
@@ -583,10 +583,10 @@ fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
         Constraint::Length(1),
     ])
     .areas(widgets::inset(inner, 2, 1));
-    // "1.0" in big letters, lit with the album's colours.
+    // The version in big letters, lit with the album's colours.
     {
         use tui_big_text::{BigText, PixelSize};
-        let text = "Ember 1.0";
+        let text = "Ember 1.1";
         let w = (text.len() as u16 * 4).min(title.width);
         let at = widgets::centered(title, w, 4);
         let big = BigText::builder()
