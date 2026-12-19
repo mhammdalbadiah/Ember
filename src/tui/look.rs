@@ -78,7 +78,7 @@ impl Look {
         }
     }
 
-    fn parse(text: &str) -> Option<Look> {
+    pub fn parse(text: &str) -> Option<Look> {
         let text = text.trim();
         Look::ALL
             .into_iter()

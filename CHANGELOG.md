@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.1.0 — 2026-12-19
+
+### New
+
+- **Ready-made downloads.** Every release now comes with Ember already
+  built for Apple Silicon and Intel Macs, Linux (x86-64 and ARM) and
+  Windows, plus a one-line installer for each (`curl … | sh` on macOS and
+  Linux, `irm … | iex` in PowerShell). No Rust, no build tools, no 20-minute
+  wait. Building from source still works as before.
+- **Media keys and the desktop's player widget.** On Linux Ember is an MPRIS
+  player: the song, cover and time show in GNOME's and KDE's media widget,
+  `playerctl` works, and the keyboard's media keys control Ember in the
+  background. Shuffle, repeat, volume and seeking work from the widget too.
+  When the Spotify app on the same computer is what plays, Ember leaves the
+  widget to it, so the song isn't shown twice. On macOS the song is in
+  Control Center's Now Playing and on the lock screen, and the media keys
+  (and AirPods) reach Ember.
+- **`config.toml`.** An optional settings file for the theme Ember opens
+  with, your own keys for every player action (one key or several, with
+  ctrl, alt or shift), turning media controls off and Last.fm. `ember
+  config` makes a commented one and shows where it is; `--edit` opens it.
+  A mistake never stops Ember: the line is skipped and the player and
+  `ember doctor` say what's wrong and on which line. The help screen and
+  the palette show your keys.
+- **Last.fm scrobbling.** With your own Last.fm API account in
+  `config.toml` and a one-time `ember lastfm login`, Ember shows the song as
+  now playing on your profile and scrobbles it once you've heard half of it
+  or four minutes, the way Last.fm counts. Paused time and skipping ahead
+  don't count; repeat-one counts each play. Scrobbles made offline wait in a
+  file and go out later. Off by default.
+- `ember doctor` checks `config.toml`, the media keys and Last.fm too.
+
 ## 1.0.2 — 2026-12-15
 
 ### Fixed
