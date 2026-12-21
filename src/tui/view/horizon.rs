@@ -46,11 +46,7 @@ const STRIPE_SPEED: f32 = 0.22;
 /// layout so the sun sits right behind the cover.
 pub fn scene(app: &App, screen: Rect) -> Scene {
     // The player's area: below the header, above the footer, with margins.
-    let body = Rect {
-        y: screen.y + 1,
-        height: screen.height.saturating_sub(2),
-        ..screen
-    };
+    let [_, body, _] = super::chrome(screen);
     let area = widgets::inset(body, 2, 1);
     let wide = area.width >= player::WIDE && area.height >= 18;
     if wide {
@@ -76,7 +72,11 @@ pub fn scene(app: &App, screen: Rect) -> Scene {
             ..left
         };
         let cover = widgets::centered(sky_rect, cover_rows * 2, cover_rows);
-        let width = (cover.width).max(48).min(left.width);
+        let width = cover
+            .width
+            .max(48)
+            .max(player::title_width(app))
+            .min(left.width);
         let details = Rect {
             x: left.x + (left.width - width) / 2,
             y: horizon + 1,
@@ -208,7 +208,7 @@ pub fn backdrop(
                 buf[(x, y)].set_bg(c.into());
             }
         } else if y + 1 == screen.bottom() {
-            // The footer's row: plain, so its key hints read cleanly.
+            // The last row: plain, so the scene ends on a clean edge.
             for x in screen.left()..screen.right() {
                 buf[(x, y)].set_bg(floor.into());
             }

@@ -12,7 +12,7 @@ use super::color::Rgb;
 /// Ember's teal, used until a cover gives a better colour.
 pub const DEFAULT_ACCENT: Rgb = Rgb::hex(0x00CED1);
 const BASE_BG: Rgb = Rgb::hex(0x0E0F12);
-const TEXT: Rgb = Rgb::hex(0xECEEF2);
+const TEXT: Rgb = Rgb::hex(0xFFFFFF);
 const ERROR: Rgb = Rgb::hex(0xFF6B6B);
 const WARNING: Rgb = Rgb::hex(0xFFC857);
 /// The accent (and the whole palette with it) glides to a new song's colour
@@ -35,6 +35,11 @@ pub struct Theme {
     /// Hints and inactive things.
     pub muted: Rgb,
     pub border: Rgb,
+    /// The darkest tone, for pills and the prompt bar; also the text on
+    /// white ones.
+    pub ink: Rgb,
+    /// A light tint of the accent, for prompts, keys and labels.
+    pub sky: Rgb,
     pub error: Rgb,
     pub warning: Rgb,
 }
@@ -49,15 +54,18 @@ impl Theme {
 
     /// Colours for drawing on `bg`, so faded text fades into it.
     pub fn on(accent: Rgb, bg: Rgb) -> Self {
+        let (h, s, _) = accent.to_hsl();
         Self {
             accent,
             secondary: default_secondary(accent),
             bg: Some(bg),
-            surface: BASE_BG.mix(accent, 0.13),
+            surface: Rgb::from_hsl(h, deep(s), 0.17),
             text: TEXT,
-            subtle: TEXT.mix(bg, 0.35),
-            muted: TEXT.mix(bg, 0.6),
-            border: accent.mix(bg, 0.65),
+            subtle: TEXT.mix(bg, 0.22),
+            muted: TEXT.mix(bg, 0.48),
+            border: TEXT.mix(bg, 0.72),
+            ink: Rgb::from_hsl(h, deep(s), 0.05),
+            sky: Rgb::from_hsl(h, s, 0.78),
             error: ERROR,
             warning: WARNING,
         }
@@ -95,9 +103,16 @@ pub fn default_secondary(accent: Rgb) -> Rgb {
     Rgb::from_hsl(h, s * 0.35, 0.62)
 }
 
+/// The saturation of the dark tones for an accent's.
+fn deep(s: f32) -> f32 {
+    if s < 0.12 { s } else { (s * 1.1).min(0.72) }
+}
+
 /// The background for an accent colour.
 pub fn plain_background(accent: Rgb) -> Rgb {
-    BASE_BG.mix(accent, 0.07)
+    // A deep night of the accent's own hue. Grey covers stay grey.
+    let (h, s, _) = accent.to_hsl();
+    Rgb::from_hsl(h, deep(s), 0.085)
 }
 
 /// Glass: blurred art darkened enough for text, even faded lyrics, to read

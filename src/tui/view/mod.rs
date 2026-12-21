@@ -7,10 +7,14 @@ mod logo;
 mod overlay;
 mod player;
 mod sign_in;
+mod valley;
 mod widgets;
+
+pub use widgets::configure_pills;
 
 use std::time::Instant;
 
+use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -19,7 +23,7 @@ use ratatui::{
 };
 
 use super::{
-    app::{App, NoticeKind, SleepTimer},
+    app::{App, Control, NoticeKind, Overlay, Panel, SleepTimer},
     color::Rgb,
     theme::Theme,
 };
@@ -43,6 +47,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     if app.in_player() && area.width >= MIN_WIDTH && area.height >= MIN_HEIGHT {
         player::backdrop(frame, app, &theme, area, now);
     }
+    if !app.in_player() && area.width >= MIN_WIDTH && area.height >= MIN_HEIGHT {
+        valley::backdrop(frame, app, &theme, area, now);
+    }
 
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         // Too small for the player, but enough for the song and its progress.
@@ -64,12 +71,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
         return;
     }
 
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
+    let [header, body, footer] = chrome(area);
 
     draw_header(frame, app, &theme, header, now);
     if app.in_player() {
@@ -84,6 +86,24 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     draw_overlay(frame, app, &theme, area, body, now);
     draw_notice(frame, app, &theme, body, now);
 }
+
+/// The header, the space between and the footer. Tall windows give both
+/// bars a little air.
+fn chrome(area: Rect) -> [Rect; 3] {
+    let air = u16::from(area.height >= AIRY);
+    let [_, header, body, footer, _] = Layout::vertical([
+        Constraint::Length(air),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(air),
+    ])
+    .areas(area);
+    [header, body, footer]
+}
+
+/// From this height the bars keep a row clear of the window's edges.
+const AIRY: u16 = 32;
 
 /// How much the player dims behind a pop-up, so the pop-up has focus.
 const SCRIM: f32 = 0.5;
@@ -118,7 +138,7 @@ fn is_image(cell: &ratatui::buffer::Cell) -> bool {
     cell.symbol().starts_with('\u{10EEEE}') || cell.symbol().starts_with('\x1b')
 }
 
-fn rgb(c: ratatui::style::Color) -> Option<Rgb> {
+pub(super) fn cell_rgb(c: ratatui::style::Color) -> Option<Rgb> {
     match c {
         ratatui::style::Color::Rgb(r, g, b) => Some(Rgb(r, g, b)),
         _ => None,
@@ -135,11 +155,17 @@ fn dim(frame: &mut Frame, theme: &Theme, area: Rect, amount: f32) {
             if is_image(cell) {
                 continue;
             }
-            if let Some(c) = rgb(cell.fg) {
+            if let Some(c) = cell_rgb(cell.fg) {
                 cell.fg = c.mix(base, amount).into();
             }
-            if let Some(c) = rgb(cell.bg) {
-                cell.bg = c.mix(base, amount * 0.6).into();
+            if let Some(c) = cell_rgb(cell.bg) {
+                // White pills dim with their round ends, which are text.
+                let amount = if c.luminance() > 0.3 {
+                    amount
+                } else {
+                    amount * 0.6
+                };
+                cell.bg = c.mix(base, amount).into();
             }
         }
     }
@@ -177,12 +203,12 @@ fn blend(
             } else {
                 (
                     old.symbol().to_owned(),
-                    rgb(old.fg).unwrap_or(theme.text),
-                    rgb(old.bg).unwrap_or(base),
+                    cell_rgb(old.fg).unwrap_or(theme.text),
+                    cell_rgb(old.bg).unwrap_or(base),
                     old.modifier,
                 )
             };
-            let new_bg = rgb(cell.bg).unwrap_or(base);
+            let new_bg = cell_rgb(cell.bg).unwrap_or(base);
             let bg = old_bg.mix(new_bg, level);
             if level < 0.5 {
                 let fg = old_fg.mix(bg, level * 2.0);
@@ -190,7 +216,7 @@ fn blend(
                 cell.modifier = old_modifier;
                 cell.fg = fg.into();
             } else {
-                let new_fg = rgb(cell.fg).unwrap_or(theme.text);
+                let new_fg = cell_rgb(cell.fg).unwrap_or(theme.text);
                 cell.fg = bg.mix(new_fg, (level - 0.5) * 2.0).into();
             }
             cell.bg = bg.into();
@@ -223,83 +249,180 @@ fn fade_in(frame: &mut Frame, theme: &Theme, area: Rect, t: f32) {
     }
 }
 
-fn draw_header(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
-    let area = widgets::inset(area, 2, 0);
-    let left = Line::from(vec![
-        Span::styled("◆ ", theme.fg(theme.accent)),
-        Span::styled("ember", theme.accent_style()),
-    ]);
-    frame.render_widget(Paragraph::new(left), area);
+/// From this width the header has the navigation (and the panel no longer
+/// needs its own tabs).
+const NAV_WIDTH: u16 = 100;
 
-    let mut right = Vec::new();
-    if let ConnectionState::Reconnecting {
-        message,
-        retry_in_secs,
-    } = &app.connection
-    {
-        let _ = message;
-        right.push(Span::styled(
-            format!(
-                "{} reconnecting (retry in {})",
-                widgets::spinner(now.duration_since(app.started).as_millis()),
-                crate::engine::web::api::wait_text(std::time::Duration::from_secs(*retry_in_secs))
-            ),
-            theme.fg(theme.warning),
-        ));
+/// Whether the header shows the navigation in this window.
+fn has_nav(window: Rect) -> bool {
+    window.width >= NAV_WIDTH
+}
+
+fn draw_header(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+    let nav = has_nav(frame.area()) && app.in_player();
+    let area = widgets::inset(area, 2, 0);
+    frame.render_widget(
+        Paragraph::new(Line::from(widgets::pill(" ember ", theme.text, theme.ink))),
+        area,
+    );
+
+    // The right side, built from the edge inwards.
+    let mut groups: Vec<Vec<(Span<'static>, Option<Control>)>> = Vec::new();
+    let plain = |spans: Vec<Span<'static>>, control: Option<Control>| {
+        spans.into_iter().map(|s| (s, control)).collect::<Vec<_>>()
+    };
+    if let ConnectionState::Reconnecting { retry_in_secs, .. } = &app.connection {
+        let text = format!(
+            " {} reconnecting (retry in {}) ",
+            widgets::spinner(now.duration_since(app.started).as_millis()),
+            crate::engine::web::api::wait_text(std::time::Duration::from_secs(*retry_in_secs))
+        );
+        groups.push(plain(widgets::pill(&text, theme.ink, theme.warning), None));
     } else if !app.in_player() {
-        right.push(Span::styled(
-            concat!("v", env!("CARGO_PKG_VERSION")),
-            theme.fg(theme.muted),
+        groups.push(plain(
+            widgets::pill(
+                concat!(" v", env!("CARGO_PKG_VERSION"), " "),
+                theme.sky,
+                theme.ink,
+            ),
+            None,
         ));
     } else {
+        // Where it plays: the white pill at the end.
+        let device = app.devices.iter().find(|d| d.is_active);
+        let device = device.map_or("devices".to_owned(), |d| widgets::fit(&d.name, 24));
+        groups.push(plain(
+            widgets::pill(&format!(" {device} "), theme.ink, theme.text),
+            Some(Control::Key(KeyCode::Char('d'))),
+        ));
+        if nav {
+            groups.push(nav_pill(app, theme));
+        }
         if let Some(sleep) = &app.sleep {
             let label = match sleep {
                 SleepTimer::At { until, .. } => {
                     let left = until.saturating_duration_since(now).as_secs().div_ceil(60);
-                    format!("☾ {left} min")
+                    format!(" ☾ {left} min ")
                 }
-                SleepTimer::EndOf(_) => "☾ end of song".to_owned(),
+                SleepTimer::EndOf(_) => " ☾ end of song ".to_owned(),
             };
-            right.push(Span::styled(label, theme.fg(theme.accent)));
-            right.push(Span::styled("  ·  ", theme.fg(theme.border)));
-        }
-        if let Some(device) = app.devices.iter().find(|d| d.is_active) {
-            right.push(Span::styled("▸ ", theme.fg(theme.accent)));
-            right.push(Span::styled(
-                widgets::fit(&device.name, 40),
-                theme.fg(theme.subtle),
+            groups.push(plain(
+                widgets::pill(&label, theme.sky, theme.ink),
+                Some(Control::Key(KeyCode::Char('z'))),
             ));
         }
-        if let Some(user) = &app.username {
-            if !right.is_empty() {
-                right.push(Span::styled("  ·  ", theme.fg(theme.border)));
-            }
-            right.push(Span::styled(widgets::fit(user, 30), theme.fg(theme.muted)));
-        }
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(right)).alignment(ratatui::layout::Alignment::Right),
-        area,
-    );
+    // Never over the name on the left.
+    let mut right = area.right();
+    for group in groups {
+        let width: u16 = group.iter().map(|(s, _)| s.width() as u16).sum();
+        if right < area.x + 11 + width {
+            break;
+        }
+        let at = Rect {
+            x: right - width,
+            width,
+            ..area
+        };
+        draw_parts(frame, app, at, group);
+        right = at.x.saturating_sub(1);
+    }
 }
 
-fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+/// The places to go, with a white pill around the one you're in.
+fn nav_pill(app: &App, theme: &Theme) -> Vec<(Span<'static>, Option<Control>)> {
+    let open = |f: fn(&Overlay) -> bool| app.overlay.as_ref().is_some_and(f);
+    let free = app.overlay.is_none() && app.playback.track.is_some();
+    let key = |c: char| Control::Key(KeyCode::Char(c));
+    let items = [
+        (
+            "lyrics",
+            free && app.panel == Panel::Lyrics,
+            Control::Panel(Panel::Lyrics),
+        ),
+        (
+            "up next",
+            free && app.panel == Panel::Queue,
+            Control::Panel(Panel::Queue),
+        ),
+        (
+            "search",
+            open(|o| matches!(o, Overlay::Search(_))),
+            key('/'),
+        ),
+        (
+            "library",
+            open(|o| matches!(o, Overlay::Library { .. })),
+            key('l'),
+        ),
+        (
+            "themes",
+            open(|o| matches!(o, Overlay::Themes { .. })),
+            key('t'),
+        ),
+        ("help", open(|o| matches!(o, Overlay::Help)), key('?')),
+    ];
+    let on_ink = |s: Span<'static>| {
+        let style = s.style.bg(theme.ink.into());
+        s.style(style)
+    };
+    let (left, right) = widgets::caps(theme.ink);
+    let mut parts = vec![(left, None)];
+    for (name, active, control) in items {
+        if active {
+            let (l, r) = widgets::caps(theme.text);
+            let label = Span::styled(
+                format!(" {name} "),
+                widgets::bold().fg(theme.ink.into()).bg(theme.text.into()),
+            );
+            parts.extend([on_ink(l), label, on_ink(r)].map(|s| (s, Some(control))));
+        } else {
+            let label = Span::styled(format!("  {name}  "), widgets::bold().fg(theme.text.into()));
+            parts.push((on_ink(label), Some(control)));
+        }
+    }
+    parts.push((right, None));
+    parts
+}
+
+/// Draw `parts` from the left of `area`, recording the clickable ones.
+fn draw_parts(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    parts: Vec<(Span<'static>, Option<Control>)>,
+) {
+    let mut x = area.x;
+    for (span, control) in &parts {
+        let w = span.width() as u16;
+        if let Some(control) = control {
+            let hit = Rect::new(x, area.y, w, 1).intersection(area);
+            if !hit.is_empty() {
+                app.hits.controls.push((hit, *control));
+            }
+        }
+        x += w;
+    }
+    let line = Line::from(parts.into_iter().map(|(s, _)| s).collect::<Vec<_>>());
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+/// The prompt bar at the bottom: a dark pill with the keys for right now.
+/// Clicking it opens the command palette.
+fn draw_footer(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let area = widgets::inset(area, 2, 0);
     let pairs: &[(&str, &str)] = if app.overlay.is_some() {
-        &[]
+        &[("esc", "close")]
     } else if app.in_player() {
         &[
+            (":", "any command"),
             ("space", "play"),
             ("n/p", "skip"),
             ("←→", "seek"),
             ("f", "like"),
             ("/", "search"),
-            ("l", "library"),
-            ("d", "devices"),
-            ("tab", "lyrics/queue"),
-            ("t", "theme"),
+            ("t", "themes"),
             ("?", "help"),
-            ("q", "quit"),
         ]
     } else {
         match app.connection {
@@ -332,14 +455,45 @@ fn draw_footer(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             _ => &[("q", "quit")],
         }
     };
-    frame.render_widget(
-        Paragraph::new(widgets::hints(theme, pairs, area.width as usize))
-            .alignment(ratatui::layout::Alignment::Center),
-        area,
+    let prompt = widgets::prompt(app);
+    // A narrow window keeps the keys and drops the prompt.
+    let prompt = if area.width >= 72 {
+        prompt
+    } else {
+        String::new()
+    };
+    let used = unicode_width::UnicodeWidthStr::width(prompt.as_str()) + 4;
+    let keys = widgets::hints(theme, pairs, (area.width as usize).saturating_sub(used));
+    let ink = |s: Span<'static>| {
+        let style = s.style.bg(theme.ink.into());
+        s.style(style)
+    };
+    let (left, right) = widgets::caps(theme.ink);
+    let mut spans = vec![
+        left,
+        ink(Span::styled(
+            format!(" {prompt}"),
+            widgets::bold().fg(theme.sky.into()),
+        )),
+    ];
+    spans.extend(
+        keys.spans
+            .into_iter()
+            .map(|s| ink(Span::styled(s.content.into_owned(), s.style))),
     );
+    spans.push(ink(Span::raw(" ")));
+    spans.push(right);
+    let width = spans.iter().map(Span::width).sum::<usize>() as u16;
+    let at = widgets::centered(area, width, 1);
+    if app.in_player() && app.overlay.is_none() {
+        app.hits
+            .controls
+            .push((at, Control::Key(KeyCode::Char(':'))));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), at);
 }
 
-/// A toast in the bottom-right corner.
+/// A toast in the bottom-right corner: a white pill.
 fn draw_notice(frame: &mut Frame, app: &App, theme: &Theme, body: Rect, now: Instant) {
     let Some(notice) = &app.notice else { return };
     if body.height < 3 || body.width < 12 {
@@ -359,20 +513,28 @@ fn draw_notice(frame: &mut Frame, app: &App, theme: &Theme, body: Rect, now: Ins
     let width = (unicode_width::UnicodeWidthStr::width(text.as_str()) + 6) as u16;
     let area = Rect {
         x: body.right().saturating_sub(width + 2),
-        y: body.bottom().saturating_sub(3),
+        y: body.bottom().saturating_sub(2),
         width,
-        height: 3,
+        height: 1,
     };
-    frame.render_widget(ratatui::widgets::Clear, area);
-    let block = ratatui::widgets::Block::bordered()
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(theme.fg(colour))
-        .style(ratatui::style::Style::new().bg(show(theme.surface).into()));
-    let line = Line::from(vec![
-        Span::styled("● ", theme.fg(colour)),
-        Span::styled(text, theme.fg(show(theme.text))),
-    ]);
-    frame.render_widget(Paragraph::new(line).block(block), area);
+    let paper = show(theme.text);
+    let mut line = widgets::pill("", theme.ink, paper);
+    line.splice(
+        1..2,
+        [
+            Span::styled(
+                " ● ",
+                theme.fg(colour.mix(theme.ink, 0.35)).bg(paper.into()),
+            ),
+            Span::styled(
+                format!("{text} "),
+                widgets::bold()
+                    .fg(paper.mix(theme.ink, eased).into())
+                    .bg(paper.into()),
+            ),
+        ],
+    );
+    frame.render_widget(Paragraph::new(Line::from(line)), area);
 }
 
 #[cfg(test)]

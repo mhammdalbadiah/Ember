@@ -8,7 +8,6 @@ use clap::ValueEnum;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum Look {
     /// The cover between the last song's and the next one's.
-    #[default]
     Flow,
     /// The cover on a record that turns slowly while the song plays.
     Vinyl,
@@ -25,10 +24,14 @@ pub enum Look {
     /// A striped sun in the album's colours setting over a neon grid that
     /// rolls towards you while the song plays.
     Horizon,
+    /// A valley of cliffs under the moon, drawn in characters, that you fly
+    /// through while the song plays.
+    #[default]
+    Valley,
 }
 
 impl Look {
-    pub const ALL: [Look; 8] = [
+    pub const ALL: [Look; 9] = [
         Look::Flow,
         Look::Vinyl,
         Look::Wave,
@@ -37,6 +40,7 @@ impl Look {
         Look::Aurora,
         Look::Focus,
         Look::Horizon,
+        Look::Valley,
     ];
 
     pub fn name(self) -> &'static str {
@@ -49,6 +53,7 @@ impl Look {
             Look::Aurora => "Aurora",
             Look::Focus => "Focus",
             Look::Horizon => "Horizon",
+            Look::Valley => "Valley",
         }
     }
 
@@ -61,7 +66,8 @@ impl Look {
             Look::Cassette => "A tape winding from reel to reel as it plays",
             Look::Aurora => "Northern lights in the colours of the album",
             Look::Focus => "Big, calm lyrics and nothing else",
-            Look::Horizon => "A sunset over a neon grid that rolls with the song",
+            Look::Horizon => "A sunset over a neon grid that rolls along",
+            Look::Valley => "Fly through moonlit cliffs drawn in characters",
         }
     }
 
@@ -75,6 +81,7 @@ impl Look {
             Look::Aurora => "aurora",
             Look::Focus => "focus",
             Look::Horizon => "horizon",
+            Look::Valley => "valley",
         }
     }
 
@@ -112,11 +119,11 @@ mod tests {
     fn saved_theme_round_trips() {
         let dir = std::env::temp_dir().join(format!("ember-look-{}", std::process::id()));
         let path = dir.join("theme");
-        assert_eq!(Look::load(&path), Look::Flow);
+        assert_eq!(Look::load(&path), Look::Valley);
         Look::Vinyl.save(&path);
         assert_eq!(Look::load(&path), Look::Vinyl);
         std::fs::write(&path, "nonsense").unwrap();
-        assert_eq!(Look::load(&path), Look::Flow);
+        assert_eq!(Look::load(&path), Look::Valley);
         let _ = std::fs::remove_dir_all(dir);
     }
 
