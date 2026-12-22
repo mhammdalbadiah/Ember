@@ -162,7 +162,12 @@ pub struct View {
     pub moon: (f32, f32),
     /// 0 while the scene assembles itself out of noise, 1 once it's there.
     pub arrived: f32,
+    /// How high the horizon sits, from -1 at the bottom to 1 at the top.
+    pub horizon: f32,
 }
+
+/// The valley's own horizon, just above the middle.
+pub const HORIZON: f32 = 0.06;
 
 /// One character of the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,6 +179,28 @@ pub struct Glyph {
 
 /// The scene, `cols` by `rows`, row by row.
 pub fn render(cols: u16, rows: u16, mood: &Mood, view: View) -> Vec<Glyph> {
+    scene(cols, rows, mood, view, None)
+}
+
+/// The land under another sky: `sky` gives its colour at a place on the
+/// screen, from 0 to 1 across and down. It has stars but no moon.
+pub fn render_under(
+    cols: u16,
+    rows: u16,
+    mood: &Mood,
+    view: View,
+    sky: &dyn Fn(f32, f32) -> Rgb,
+) -> Vec<Glyph> {
+    scene(cols, rows, mood, view, Some(sky))
+}
+
+fn scene(
+    cols: u16,
+    rows: u16,
+    mood: &Mood,
+    view: View,
+    sky: Option<&dyn Fn(f32, f32) -> Rgb>,
+) -> Vec<Glyph> {
     let (w, h) = (usize::from(cols), usize::from(rows));
     if w == 0 || h == 0 {
         return Vec::new();
@@ -196,7 +223,7 @@ pub fn render(cols: u16, rows: u16, mood: &Mood, view: View) -> Vec<Glyph> {
         while d < FAR && free > 0 {
             let (x, z) = (x0 + px / LENS * d, z0 + d);
             let ground = land(map, x, z);
-            let py = (ground - EYE) * LENS / d + 0.06;
+            let py = (ground - EYE) * LENS / d + view.horizon;
             while free > 0 && up(free - 1) <= py {
                 free -= 1;
                 let e = 0.06 + 0.012 * d;
@@ -206,7 +233,7 @@ pub fn render(cols: u16, rows: u16, mood: &Mood, view: View) -> Vec<Glyph> {
                 let n = [-dx / len, e / len, -dz / len];
                 let sun = (n[0] * 0.757 + n[1] * 0.555 - n[2] * 0.353).max(0.0);
                 // Layers of rock, from the height this row sees.
-                let y = EYE + (up(free) - 0.06) * d / LENS;
+                let y = EYE + (up(free) - view.horizon) * d / LENS;
                 let strata = if (y * 2.3).rem_euclid(1.0) > 0.45 {
                     1.0
                 } else {
@@ -222,7 +249,13 @@ pub fn render(cols: u16, rows: u16, mood: &Mood, view: View) -> Vec<Glyph> {
         }
         for row in 0..free {
             let py = up(row);
-            let climb = ((py - 0.06) * 0.62).clamp(0.0, 1.0);
+            let climb = ((py - view.horizon) * 0.62).clamp(0.0, 1.0);
+            if let Some(sky) = sky {
+                let mut c = v3(sky(col as f32 / w as f32, row as f32 / h as f32));
+                c = star(c, col, row, climb, view.time);
+                light[row * w + col] = c;
+                continue;
+            }
             let mut c = mix(mood.bottom, mood.top, climb.powf(0.55));
             let (mx, my) = (px - view.moon.0 * aspect, py - view.moon.1);
             let away = (mx * mx + my * my).sqrt();
@@ -233,12 +266,8 @@ pub fn render(cols: u16, rows: u16, mood: &Mood, view: View) -> Vec<Glyph> {
                 let craters = noise(mx * 22.0 + 40.0, my * 22.0 + 40.0, 40);
                 let edge = ((RADIUS - away) * 40.0).min(1.0);
                 c = mix(c, mood.moon.map(|v| v * (0.70 + 0.28 * craters)), edge);
-            } else if hash(col as i64 + 11, row as i64 + 5) > 0.984 {
-                let phase = hash(col as i64, row as i64) * 900.0;
-                // Three steps of twinkle: enough to live, little to send.
-                let twinkle = ((view.time * 1.2 + phase).sin() * 1.49).round() / 2.0;
-                let star = 0.45 + 0.4 * twinkle.clamp(-0.5, 1.0);
-                c = std::array::from_fn(|i| c[i] + star * (0.35 + climb));
+            } else {
+                c = star(c, col, row, climb, view.time);
             }
             light[row * w + col] = c;
         }
@@ -287,6 +316,18 @@ pub fn render(cols: u16, rows: u16, mood: &Mood, view: View) -> Vec<Glyph> {
         .collect()
 }
 
+/// The sky at a cell, with a star in a few of them.
+fn star(c: V3, col: usize, row: usize, climb: f32, time: f32) -> V3 {
+    if hash(col as i64 + 11, row as i64 + 5) <= 0.984 {
+        return c;
+    }
+    let phase = hash(col as i64, row as i64) * 900.0;
+    // Three steps of twinkle: enough to live, little to send.
+    let twinkle = ((time * 1.2 + phase).sin() * 1.49).round() / 2.0;
+    let star = 0.45 + 0.4 * twinkle.clamp(-0.5, 1.0);
+    c.map(|v| v + star * (0.35 + climb))
+}
+
 /// The character for a brightness from 0 to 1, for other pictures drawn in
 /// the same hand.
 pub fn character(level: f32) -> &'static str {
@@ -303,6 +344,7 @@ mod tests {
             time,
             moon: (0.2, 0.55),
             arrived: 1.0,
+            horizon: HORIZON,
         }
     }
 

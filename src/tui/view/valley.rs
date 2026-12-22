@@ -1,7 +1,7 @@
 //! Valley: the song set in huge type over a landscape drawn in characters.
 //! The same landscape is behind the home and sign-in screens.
 
-use std::time::Instant;
+use std::{cell::RefCell, time::Instant};
 
 use ratatui::{
     Frame,
@@ -11,14 +11,16 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use super::{player, widgets};
+use super::{player, scene, widgets};
 use crate::tui::{
-    app::{App, Panel},
+    app::App,
+    cipher::Settle,
+    color::Rgb,
     headline,
     look::Look,
     playback::PlayStatus,
     theme::Theme,
-    world::{self, Mood, View},
+    world::{self, Glyph, Mood, View},
 };
 
 /// Where things go in the wide layout.
@@ -36,7 +38,7 @@ const UNDER: u16 = 5;
 
 fn stage(app: &App, area: Rect) -> Stage {
     let text = app.playback.track.as_ref().map_or("", |t| t.title.as_str());
-    let max = (area.height / 6).clamp(headline::MIN_ROWS, headline::MAX_ROWS);
+    let max = (area.height / 8).clamp(headline::MIN_ROWS, headline::MAX_ROWS);
     // Plain text when the title can't be set (or won't fit) in big type.
     let title = headline::fit(text, area.width, max).unwrap_or(1);
     let song_rows = (title + UNDER + 2).min(area.height);
@@ -99,9 +101,15 @@ pub fn draw_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, no
     player::draw_status(frame, app, theme, next(1), now);
     let at = next(s.title);
     if s.title >= headline::MIN_ROWS {
-        headline::draw(frame, at, &track.title, s.title, theme.base(), |_, _| {
-            theme.text
-        });
+        headline::draw_settling(
+            frame,
+            at,
+            &track.title,
+            s.title,
+            theme.base(),
+            app.title_settle(now),
+            |_, _| theme.text,
+        );
     } else {
         let title = widgets::fit(&track.title, usize::from(at.width));
         frame.render_widget(
@@ -122,29 +130,18 @@ pub fn draw_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, no
     }
     let role = Line::from(role);
     let at = next(1);
-    widgets::hush_row(frame, at, role.width());
     frame.render_widget(role, at);
     next(1);
     let at = next(1);
-    widgets::hush_row(frame, at, usize::from(at.width));
     player::draw_progress(frame, app, theme, at, now);
     next(1);
     let buttons = next(1);
-    widgets::hush(
-        frame,
-        Rect {
-            x: buttons.x.saturating_sub(2),
-            width: 2,
-            ..buttons
-        },
-    );
     player::draw_controls(frame, app, theme, buttons, ratatui::layout::Alignment::Left);
     let volume = Rect {
         x: buttons.right().saturating_sub(20),
         width: 20.min(buttons.width),
         ..buttons
     };
-    widgets::hush_row(frame, volume, usize::from(volume.width));
     player::draw_volume(frame, app, theme, volume);
 }
 
@@ -248,7 +245,12 @@ pub fn hero(
     };
     let at = next(rows);
     if rows >= headline::MIN_ROWS {
-        headline::draw(frame, at, head, rows, theme.base(), |_, _| theme.text);
+        // The greeting settles as the valley arrives.
+        let uptime = now.saturating_duration_since(app.started).as_secs_f32();
+        let settle = Settle::new(uptime / ARRIVAL.as_secs_f32() - 0.1, app.shuffle_tick(now));
+        headline::draw_settling(frame, at, head, rows, theme.base(), settle, |_, _| {
+            theme.text
+        });
     } else {
         frame.render_widget(
             Paragraph::new(Line::styled(
@@ -263,12 +265,10 @@ pub fn hero(
         widgets::bold().fg(theme.text.into()),
     ));
     let at = next(1);
-    widgets::hush_row(frame, at, role.width());
     frame.render_widget(role, at);
     next(1);
     for line in text {
         let at = next(1);
-        widgets::hush_row(frame, at, line.width());
         // Only as wide as its words: a line's style covers its whole row.
         let width = at.width.min(line.width() as u16);
         frame.render_widget(line, Rect { width, ..at });
@@ -288,7 +288,7 @@ pub fn hero(
             width: list,
             ..next(1)
         };
-        widgets::hush_row(frame, at, usize::from(at.width));
+        scene::clear(frame, at);
         let left = Line::from(vec![
             Span::styled(
                 format!("{:<8}", fact.key),
@@ -342,14 +342,10 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, window: Rect, now: 
         time: (time % f64::from(world::LAP)) as f32,
         moon: if playing { (0.06, 0.56) } else { (0.16, 0.6) },
         arrived: (uptime / ARRIVAL.as_secs_f64()).min(1.0) as f32,
+        horizon: world::HORIZON,
     };
     let area = body(window);
     let song = (playing && app.look == Look::Valley && is_wide(area)).then(|| stage(app, area));
-    // Lyrics keep to the left; the queue runs the panel's whole width.
-    let words = song.as_ref().map_or(0, |s| match app.panel {
-        Panel::Lyrics => s.panel.right().min(s.panel.x + 48),
-        Panel::Queue => s.panel.right(),
-    });
     let scene = world::render(window.width, window.height, &Mood::new(theme), view);
     let base = theme.base();
     let buf = frame.buffer_mut();
@@ -359,11 +355,11 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, window: Rect, now: 
         // The land dims under words, softly at the edges.
         let quiet = match &song {
             Some(s) => {
-                let past = f32::from(x) - f32::from(words);
-                let beside = 1.0 - (past / 14.0).clamp(0.0, 1.0);
+                let past = f32::from(x) - f32::from(s.panel.right());
+                let beside = 1.0 - (past / 4.0).clamp(0.0, 1.0);
                 let over = f32::from(s.song.y) - f32::from(y);
                 let under = 1.0 - (over / 4.0).clamp(0.0, 1.0);
-                (beside * 0.55).max(under * 0.3)
+                (beside * (1.0 - under) * 0.66).max(under * 0.34)
             }
             None if playing => 0.62,
             None => {
@@ -377,6 +373,95 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, window: Rect, now: 
             .set_fg(glyph.ink.mix(paper, quiet).into())
             .set_bg(paper.into());
     }
+}
+
+/// Where the still valley behind another theme is seen from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    /// Seconds into the journey.
+    pub at: f32,
+    /// The moon, as in [`View`]; out of sight when it's far off.
+    pub moon: (f32, f32),
+    /// How far the scene steps back behind the words, 0 to 1.
+    pub quiet: f32,
+    /// As in [`View`].
+    pub horizon: f32,
+}
+
+/// No moon.
+pub const NO_MOON: (f32, f32) = (0.0, 9.0);
+
+/// A sky of a theme's own: its colour at a place, 0 to 1 across and down.
+pub struct Sky<'a> {
+    pub at: &'a dyn Fn(f32, f32) -> Rgb,
+    /// The same number means the same sky, so the scene can be kept from
+    /// one frame to the next. `None` for a sky that moves.
+    pub key: Option<u64>,
+}
+
+/// A scene kept for the next frames, and what it was drawn for.
+struct Kept {
+    theme: Theme,
+    window: Rect,
+    place: Place,
+    sky: Option<u64>,
+    cells: Vec<Glyph>,
+}
+
+thread_local! {
+    static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
+}
+
+/// The valley at rest behind a theme's own pictures, under its own `sky` if
+/// it has one.
+pub fn still(frame: &mut Frame, theme: &Theme, window: Rect, place: Place, sky: Option<Sky>) {
+    let key = sky.as_ref().map(|s| s.key);
+    let keep = key != Some(None);
+    let key = key.flatten();
+    KEPT.with_borrow_mut(|kept| {
+        let same = kept.as_ref().is_some_and(|k| {
+            keep && k.theme == *theme && k.window == window && k.place == place && k.sky == key
+        });
+        if !same {
+            *kept = Some(Kept {
+                theme: *theme,
+                window,
+                place,
+                sky: key,
+                cells: draw_still(theme, window, place, sky.as_ref()),
+            });
+        }
+        let cells = kept.as_ref().map_or(&[][..], |k| &k.cells);
+        let buf = frame.buffer_mut();
+        for (at, glyph) in window.positions().zip(cells) {
+            buf[at]
+                .set_symbol(glyph.symbol)
+                .set_fg(glyph.ink.into())
+                .set_bg(glyph.paper.into());
+        }
+        if !keep {
+            *kept = None;
+        }
+    });
+}
+
+fn draw_still(theme: &Theme, window: Rect, place: Place, sky: Option<&Sky>) -> Vec<Glyph> {
+    let view = View {
+        time: place.at,
+        moon: place.moon,
+        arrived: 1.0,
+        horizon: place.horizon,
+    };
+    let mood = Mood::new(theme);
+    let mut cells = match sky {
+        Some(sky) => world::render_under(window.width, window.height, &mood, view, sky.at),
+        None => world::render(window.width, window.height, &mood, view),
+    };
+    for glyph in &mut cells {
+        glyph.paper = glyph.paper.mix(theme.base(), place.quiet * 0.8);
+        glyph.ink = glyph.ink.mix(glyph.paper, place.quiet);
+    }
+    cells
 }
 
 /// How long the landscape takes to appear when Ember starts.

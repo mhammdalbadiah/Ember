@@ -4,8 +4,10 @@
 
 mod horizon;
 mod logo;
+mod lyrics;
 mod overlay;
 mod player;
+mod scene;
 mod sign_in;
 mod valley;
 mod widgets;
@@ -58,7 +60,18 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
             && area.width >= COMPACT_WIDTH
             && area.height >= 2
         {
+            if theme.bg.is_some() {
+                let place = valley::Place {
+                    at: 24.0,
+                    moon: valley::NO_MOON,
+                    quiet: 0.6,
+                    horizon: crate::tui::world::HORIZON,
+                };
+                valley::still(frame, &theme, area, place, None);
+            }
+            let scene = frame.buffer_mut().clone();
             player::draw_compact(frame, app, &theme, area, now);
+            scene::clear_around_words(frame, &scene);
             draw_notice(frame, app, &theme, area, now);
             return;
         }
@@ -72,6 +85,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     }
 
     let [header, body, footer] = chrome(area);
+    app.scene = theme.bg.map(|_| frame.buffer_mut().clone());
 
     draw_header(frame, app, &theme, header, now);
     if app.in_player() {
@@ -79,10 +93,13 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     } else {
         sign_in::draw(frame, app, &theme, body, now);
     }
+    draw_footer(frame, app, &theme, footer);
+    if let Some(scene) = app.scene.take() {
+        scene::clear_around_words(frame, &scene);
+    }
     if let Some(t) = app.fade_in_level(now) {
         fade_in(frame, &theme, body, t);
     }
-    draw_footer(frame, app, &theme, footer);
     draw_overlay(frame, app, &theme, area, body, now);
     draw_notice(frame, app, &theme, body, now);
 }

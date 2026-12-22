@@ -13,12 +13,17 @@ use ratatui::{
 
 use unicode_width::UnicodeWidthStr;
 
-use super::{valley, widgets};
+use super::{
+    lyrics, scene,
+    valley::{self, Sky},
+    widgets,
+};
 use crate::{
     engine::{Repeat, TrackInfo},
     tui::{
-        app::{App, ArtKey, ArtKind, Control, LYRIC_LEAD_MS, Panel},
-        art, bidi,
+        app::{App, ArtKey, ArtKind, Control, Panel},
+        art,
+        cipher::Settle,
         color::Rgb,
         headline,
         look::Look,
@@ -134,16 +139,6 @@ pub(super) fn draw_small(
             height: details.height.min(tall),
             ..details
         };
-        if matches!(look, Look::Valley | Look::Flow | Look::Cassette) {
-            widgets::hush(
-                frame,
-                Rect {
-                    x: details.x.saturating_sub(2),
-                    width: details.width + details.x.min(2),
-                    ..details
-                },
-            );
-        }
         draw_details(frame, app, theme, details, now);
         if panel.height >= 4 {
             draw_panel(frame, app, theme, panel, now);
@@ -172,6 +167,11 @@ fn draw_flow_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, n
     ])
     .areas(area);
     let covers = widgets::centered(covers, (stage * 2 + 2 * (PEEK + 1)) * 3 / 2, covers.height);
+    // The last row is the frame's.
+    let covers = Rect {
+        height: covers.height - 1,
+        ..covers
+    };
     draw_flow_cover(frame, app, theme, covers, now);
     draw_details_aligned(
         frame,
@@ -246,7 +246,8 @@ fn draw_wave_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, n
         Constraint::Min(20),
     ])
     .areas(row);
-    draw_cover(frame, app, theme, cover, now);
+    let slot = draw_cover(frame, app, theme, cover, now);
+    widgets::outline(frame, slot, theme.text);
     let tall = details_height(app, details.width, details.height);
     let details = Rect {
         y: details.y + details.height.saturating_sub(tall) / 2,
@@ -300,6 +301,9 @@ fn draw_glass_wide(
     ])
     .areas(left);
     let slot = draw_cover(frame, app, theme, cover, now);
+    if !frosted {
+        widgets::outline(frame, slot, theme.text);
+    }
     let width = slot.width.max(48).max(title_width(app)).min(left.width);
     let details = Rect {
         x: left.x + (left.width - width) / 2,
@@ -316,42 +320,52 @@ fn draw_glass_wide(
 /// Only when Ember paints the background (not with `--transparent`).
 pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
     let Some(base) = theme.bg else { return };
+    let still = |at, moon, quiet| valley::Place {
+        at,
+        moon,
+        quiet,
+        horizon: world::HORIZON,
+    };
     if app.playback.track.is_none() {
         valley::backdrop(frame, app, theme, area, now);
         return;
     }
-    let (w, h) = (f32::from(area.width.max(1)), f32::from(area.height.max(1)));
     match app.look {
         Look::Wave => {
-            let buf = frame.buffer_mut();
-            for y in area.top()..area.bottom() {
-                let down = f32::from(y - area.y) / h;
-                for x in area.left()..area.right() {
-                    // Strongest at the bottom middle, like light from below.
-                    let across = (f32::from(x - area.x) / w - 0.5).abs() * 2.0;
-                    let glow = down.powf(2.2) * (1.0 - 0.45 * across);
-                    let c = base.mix(theme.accent, 0.02 + 0.30 * glow);
-                    buf[(x, y)].set_bg(c.into());
-                }
-            }
+            // Light from below, where the bars are.
+            let sky = |fx: f32, fy: f32| {
+                let across = (fx - 0.5).abs() * 2.0;
+                let glow = fy.powf(1.6) * (1.0 - 0.45 * across);
+                base.mix(theme.accent, 0.06 + 0.55 * glow)
+            };
+            let place = still(61.0, valley::NO_MOON, 0.42);
+            valley::still(
+                frame,
+                theme,
+                area,
+                place,
+                Some(Sky {
+                    at: &sky,
+                    key: Some(0),
+                }),
+            );
         }
         Look::Glass => {
             let Some(cover) = &app.cover else { return };
             let accent = cover.cover.accent.unwrap_or(theme::DEFAULT_ACCENT);
             let t = ease(app.change_progress(now));
             let from = app.backdrop_from.as_ref().filter(|_| t < 1.0);
-            let buf = frame.buffer_mut();
-            for y in area.top()..area.bottom() {
-                let fy = f32::from(y - area.y) / h;
-                for x in area.left()..area.right() {
-                    let fx = f32::from(x - area.x) / w;
-                    let mut c = cover.cover.backdrop.at(fx, fy);
-                    if let Some(from) = from {
-                        c = from.backdrop.at(fx, fy).mix(c, t);
-                    }
-                    buf[(x, y)].set_bg(theme::glass_tint(c, accent).into());
+            // The valley under the cover's own colours.
+            let sky = |fx: f32, fy: f32| {
+                let mut c = cover.cover.backdrop.at(fx, fy);
+                if let Some(from) = from {
+                    c = from.backdrop.at(fx, fy).mix(c, t);
                 }
-            }
+                theme::glass_tint(c, accent).mix(accent, 0.12)
+            };
+            let key = from.is_none().then(|| hash(&cover.url));
+            let place = still(150.0, valley::NO_MOON, 0.2);
+            valley::still(frame, theme, area, place, Some(Sky { at: &sky, key }));
         }
         Look::Aurora => {
             let Some(cover) = &app.cover else { return };
@@ -360,7 +374,7 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
             let accent = cover.cover.accent.unwrap_or(theme::DEFAULT_ACCENT);
             let lift = |c: Rgb| {
                 let (h, s, l) = c.to_hsl();
-                Rgb::from_hsl(h, s.max(0.55), l.clamp(0.45, 0.62))
+                Rgb::from_hsl(h, s.max(0.6), l.clamp(0.5, 0.64))
             };
             let palette = [
                 accent,
@@ -370,95 +384,54 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
             // On the song's clock: it drifts while playing and holds still
             // when paused.
             let t = app.playback.position(now) as f32 / 1000.0;
-            let fade = app.change_progress(now);
-            let buf = frame.buffer_mut();
-            for y in area.top()..area.bottom() {
-                let fy = f32::from(y - area.y) / h;
-                for x in area.left()..area.right() {
-                    let fx = f32::from(x - area.x) / w;
-                    let mut c = base;
-                    for (i, colour) in palette.iter().enumerate() {
-                        let glow = art::aurora(fx, fy, t, i) * fade.max(0.35);
-                        c = c.mix(*colour, glow * 0.42);
-                    }
-                    buf[(x, y)].set_bg(c.into());
+            let fade = app.change_progress(now).max(0.35);
+            let sky = |fx: f32, fy: f32| {
+                let mut c = base;
+                for (i, colour) in palette.iter().enumerate() {
+                    c = c.mix(*colour, art::aurora(fx, fy, t, i) * fade * 0.95);
                 }
-            }
+                c
+            };
+            // Low land, so the sky has the room.
+            let place = valley::Place {
+                horizon: -0.5,
+                ..still(24.0, valley::NO_MOON, 0.1)
+            };
+            valley::still(
+                frame,
+                theme,
+                area,
+                place,
+                Some(Sky {
+                    at: &sky,
+                    key: None,
+                }),
+            );
         }
-        Look::Focus => {
-            // A soft light behind the words.
-            let buf = frame.buffer_mut();
-            for y in area.top()..area.bottom() {
-                let fy = f32::from(y - area.y) / h - 0.45;
-                for x in area.left()..area.right() {
-                    let fx = (f32::from(x - area.x) / w - 0.5) * 1.4;
-                    let d = (fx * fx + fy * fy).sqrt().min(1.0);
-                    let glow = (1.0 - d).powi(2);
-                    buf[(x, y)].set_bg(base.mix(theme.accent, 0.13 * glow).into());
-                }
-            }
-        }
+        // The words float over a quiet night.
+        Look::Focus => valley::still(frame, theme, area, still(95.0, (0.74, 0.5), 0.62), None),
         Look::Horizon => super::horizon::backdrop(frame, app, theme, area, base, now),
         Look::Valley => valley::backdrop(frame, app, theme, area, now),
-        Look::Flow => ambient(frame, app, theme, area, now, (0.5, 0.22)),
-        // The record's art carries its own background: no wash behind it.
-        Look::Vinyl => {}
-        Look::Cassette => ambient(frame, app, theme, area, now, (0.74, 0.45)),
+        // The moon rises behind the cover.
+        Look::Flow => valley::still(frame, theme, area, still(200.0, (0.0, 0.62), 0.45), None),
+        // Here the record is the moon.
+        Look::Vinyl => valley::still(
+            frame,
+            theme,
+            area,
+            still(120.0, valley::NO_MOON, 0.45),
+            None,
+        ),
+        Look::Cassette => {
+            valley::still(frame, theme, area, still(40.0, valley::NO_MOON, 0.45), None)
+        }
     }
 }
 
-/// The album's light spilling across the screen: the cover's own colours,
-/// stretched and darkened, brightest around `centre` (where the art sits,
-/// as fractions of the screen) and falling off to the plain background.
-/// Cross-fades with the cover when the song changes.
-fn ambient(
-    frame: &mut Frame,
-    app: &App,
-    theme: &Theme,
-    area: Rect,
-    now: Instant,
-    centre: (f32, f32),
-) {
-    let Some(base) = theme.bg else { return };
-    let Some(cover) = &app.cover else { return };
-    let t = ease(app.change_progress(now));
-    let from = app.backdrop_from.as_ref().filter(|_| t < 1.0);
-    let (w, h) = (f32::from(area.width.max(1)), f32::from(area.height.max(1)));
-    // Rich but dark: keep the hue, lift the saturation, cap the light so
-    // text always reads.
-    let deepen = |c: Rgb| {
-        let (hue, sat, light) = c.to_hsl();
-        Rgb::from_hsl(hue, (sat * 1.25).min(0.85), light.clamp(0.10, 0.24))
-    };
-    let buf = frame.buffer_mut();
-    for y in area.top()..area.bottom() {
-        let fy = f32::from(y - area.y) / h;
-        for x in area.left()..area.right() {
-            let fx = f32::from(x - area.x) / w;
-            // Cells are twice as tall as wide: stretch x so the light is round.
-            let dx = (fx - centre.0) * 1.15;
-            let dy = (fy - centre.1) * 1.6;
-            let d = (dx * dx + dy * dy).sqrt();
-            let glow = (1.0 - d).max(0.0).powf(1.5);
-            // Sample the cover zoomed in around its middle, so the wash
-            // keeps the art's big shapes, not its details.
-            let (u, v) = (0.2 + fx * 0.6, 0.15 + fy * 0.7);
-            let mut c = cover.cover.backdrop.at(u, v);
-            if let Some(from) = from {
-                c = from.backdrop.at(u, v).mix(c, t);
-            }
-            let strength = 0.10 + 0.62 * glow;
-            let paper = base.mix(deepen(c), strength);
-            // The light is drawn in characters too, denser where the cover
-            // is brighter, quiet enough to read over.
-            let bright = c.luminance().sqrt();
-            let ink = paper.mix(c.mix(theme.accent, 0.3), 0.10 + 0.26 * glow);
-            buf[(x, y)]
-                .set_symbol(world::character(0.12 + bright * glow * 0.8))
-                .set_fg(ink.into())
-                .set_bg(paper.into());
-        }
-    }
+/// A number for a piece of text, the same every time.
+fn hash(text: &str) -> u64 {
+    text.bytes()
+        .fold(7, |h, b| h.wrapping_mul(31) ^ u64::from(b))
 }
 
 /// A frosted panel: lighter than what's behind it, with a pale rim.
@@ -476,7 +449,8 @@ fn frost(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) 
                 ratatui::style::Color::Rgb(r, g, b) => Rgb(r, g, b),
                 _ => theme.base(),
             };
-            cell.set_bg(theme::frosted(behind).into());
+            // Frosted glass: the picture behind loses its characters.
+            cell.set_symbol(" ").set_bg(theme::frosted(behind).into());
         }
     }
     let rim = theme.base().mix(white, 0.32).mix(theme.accent, 0.2);
@@ -488,7 +462,7 @@ fn frost(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) 
     );
 }
 
-fn ease(t: f32) -> f32 {
+pub(super) fn ease(t: f32) -> f32 {
     if t < 0.5 {
         4.0 * t * t * t
     } else {
@@ -505,11 +479,7 @@ fn draw_bars(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: I
     }
     const EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
     let count = usize::from(area.width / 2);
-    let seed = app.playback.track.as_ref().map_or(0, |t| {
-        t.uri
-            .bytes()
-            .fold(7u64, |h, b| h.wrapping_mul(31) ^ u64::from(b))
-    });
+    let seed = app.playback.track.as_ref().map_or(0, |t| hash(&t.uri));
     // The computer's sound when Ember can hear it, else the pattern (on the
     // clock, not the song's position, so it moves while the position is on
     // its way from Spotify). Paused: nothing, and the bars sink to rest.
@@ -541,9 +511,16 @@ fn draw_bars(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: I
                 .secondary
                 .mix(theme.accent, (up * 1.6).min(1.0))
                 .mix(theme.text, (up - 0.6).max(0.0) * 0.6);
-            buf[(x, y)]
-                .set_symbol(EIGHTHS[usize::from(filled)])
-                .set_fg(colour.into());
+            let cell = &mut buf[(x, y)];
+            if filled < 8 {
+                cell.set_symbol(EIGHTHS[usize::from(filled)])
+                    .set_fg(colour.into());
+            } else {
+                // Full cells are characters too, denser towards the top.
+                cell.set_symbol(world::character(0.45 + up * 0.5))
+                    .set_fg(theme.base().mix(colour, 0.25).into())
+                    .set_bg(colour.into());
+            }
         }
     }
 }
@@ -586,7 +563,9 @@ fn draw_flow_cover(
             frame.render_widget(protocol, at.intersection(area));
         }
     }
-    draw_cover(frame, app, theme, slot, now)
+    let slot = draw_cover(frame, app, theme, slot, now);
+    widgets::outline(frame, slot, theme.text);
+    slot
 }
 
 /// Vinyl: the cover as the label of a record that turns with the song.
@@ -595,6 +574,9 @@ fn draw_vinyl(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
     let height = area.height.min(area.width / 2).max(1);
     let size = Size::new(height * 2, height);
     let slot = widgets::centered(area, size.width, size.height);
+    // The record's picture has the plain background in its corners.
+    let [_, body, _] = super::chrome(frame.area());
+    scene::clearing(frame, app, body, slot, theme.base(), 7.0);
     let Some(url) = app.cover.as_ref().map(|c| c.url.clone()) else {
         return draw_cover(frame, app, theme, area, now);
     };
@@ -753,14 +735,23 @@ pub fn details_height(app: &App, width: u16, room: u16) -> u16 {
 }
 
 /// The title in big type.
-fn draw_big_title(frame: &mut Frame, theme: &Theme, area: Rect, title: &str, align: Alignment) {
+fn draw_big_title(
+    frame: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    title: &str,
+    settle: Settle,
+    align: Alignment,
+) {
     let width = headline::width(title, BIG_H).unwrap_or(0);
     let at = Rect {
         x: start_x(area, width, align),
         width: width.min(area.width),
         ..area
     };
-    headline::draw(frame, at, title, BIG_H, theme.base(), |_, _| theme.text);
+    headline::draw_settling(frame, at, title, BIG_H, theme.base(), settle, |_, _| {
+        theme.text
+    });
 }
 
 /// The prompt line over the title: whether it plays, and the heart.
@@ -817,10 +808,6 @@ fn draw_status_aligned(
         };
         parts.push((Span::styled(heart, theme.fg(colour)), Some(Control::Like)));
     }
-    if app.look == Look::Valley {
-        let width = parts.iter().map(|(s, _)| s.width()).sum();
-        widgets::hush_row(frame, area, width);
-    }
     draw_buttons(frame, app, area, parts, align);
 }
 
@@ -849,7 +836,7 @@ pub(super) fn draw_details_aligned(
             height: BIG_H,
             ..area
         };
-        draw_big_title(frame, theme, at, &track.title, align);
+        draw_big_title(frame, theme, at, &track.title, app.title_settle(now), align);
         y += BIG_H;
     } else if let Some(r) = widgets::row(area, y) {
         frame.render_widget(
@@ -1130,164 +1117,22 @@ pub(super) fn draw_panel(
         body
     };
 
+    // Glass has its own quiet place for words, and Valley's is part of its
+    // backdrop.
+    if !matches!(app.look, Look::Glass | Look::Valley) {
+        // Aurora's curtains are quiet already.
+        let strength = if app.look == Look::Aurora { 0.45 } else { 1.0 };
+        scene::quiet(frame, app, body, theme.base(), strength);
+    }
     match app.panel {
-        Panel::Lyrics => draw_lyrics(frame, app, theme, body, now, None),
+        Panel::Lyrics if app.look == Look::Valley => lyrics::draw_set(frame, app, theme, body, now),
+        Panel::Lyrics => lyrics::draw(frame, app, theme, body, now, None),
         Panel::Queue => draw_queue(frame, app, theme, body, now),
     }
     // Switching between lyrics and the queue fades the new one in.
     if let Some(t) = app.panel_fade_level(now) {
         super::fade_in(frame, theme, body, t);
     }
-}
-
-/// The lyrics in `area`. `gap` is the rows from one line to the next
-/// (`None`: 2 when there's room, else 1).
-fn draw_lyrics(
-    frame: &mut Frame,
-    app: &mut App,
-    theme: &Theme,
-    area: Rect,
-    now: Instant,
-    gap: Option<usize>,
-) {
-    // Follow the sung line first: the glide below needs to know it.
-    if let Lyrics::Synced(text) = &app.lyrics {
-        let position = app.playback.position(now).saturating_add(LYRIC_LEAD_MS);
-        let line = Lyrics::current_line(text, position);
-        app.lyric_cursor.follow(line, now);
-    }
-    let app = &*app;
-    let width = area.width as usize;
-    let message = |text: &str| Line::styled(text.to_owned(), theme.fg(theme.muted));
-    let lines: Vec<Line> = match &app.lyrics {
-        Lyrics::Loading => {
-            let spin = widgets::spinner(now.duration_since(app.started).as_millis());
-            vec![Line::styled(
-                format!("{spin} Looking for lyrics…"),
-                theme.fg(theme.muted),
-            )]
-        }
-        Lyrics::NotFound => vec![message("No lyrics found for this song.")],
-        Lyrics::Instrumental => vec![Line::styled("♪  Instrumental  ♪", theme.fg(theme.subtle))],
-        Lyrics::Unavailable(reason) => vec![message(reason)],
-        Lyrics::Plain(text) => {
-            // Scroll with the song so the right part is roughly in view.
-            let overflow = text.len().saturating_sub(area.height as usize);
-            let start = (app.playback.progress(now) * overflow as f64) as usize;
-            text.iter()
-                .skip(start)
-                .take(area.height as usize)
-                .map(|l| Line::styled(widgets::fit(l, width), theme.fg(theme.subtle)))
-                .collect()
-        }
-        Lyrics::Synced(text) => {
-            let cursor = app.lyric_cursor;
-            let current = cursor.current;
-            let t = ease(cursor.progress(now));
-            let height = area.height as usize;
-            // A blank row between lines when there's room: easier to read.
-            let gap = gap.unwrap_or(if height >= 16 { 2 } else { 1 });
-            let focus_row = (height * 2 / 5 / gap * gap) as f32;
-            // The lines glide up into place rather than jumping: the scroll
-            // position (in rows) eases from the last line to this one.
-            let to = current.unwrap_or(0) as f32 * gap as f32;
-            let from = cursor.previous.map_or(to, |p| p as f32 * gap as f32);
-            let scroll = (from + (to - from) * t).round() as isize - focus_row as isize;
-            // White over the landscape; the album's colour elsewhere.
-            let highlight = if app.look == Look::Valley {
-                theme.text
-            } else {
-                theme.accent.mix(theme.text, 0.25)
-            };
-            let position = app.playback.position(now).saturating_add(LYRIC_LEAD_MS);
-            // How faded a line is, 0 (bright) to 1 (gone), for the line sung.
-            let fade_for = |index: usize, sung: Option<usize>| -> f32 {
-                match sung {
-                    Some(c) if c == index => 0.0,
-                    _ => {
-                        let distance = sung.map_or(index + 1, |c| c.abs_diff(index));
-                        let past = sung.is_some_and(|c| index < c);
-                        (0.24 + distance as f32 * 0.07 + if past { 0.08 } else { 0.0 }).min(0.66)
-                    }
-                }
-            };
-            let colour_for = |fade: f32| -> Rgb {
-                if fade <= 0.0 {
-                    highlight
-                } else {
-                    // The album's second tone colours the lines around.
-                    let around = if app.look == Look::Valley {
-                        theme.text.mix(theme.sky, 0.45)
-                    } else {
-                        theme.text.mix(theme.secondary, 0.3)
-                    };
-                    around.mix(theme.base(), fade)
-                }
-            };
-            (0..height as isize)
-                .map(|row| {
-                    let virtual_row = scroll + row;
-                    if virtual_row < 0 || !(virtual_row as usize).is_multiple_of(gap) {
-                        return Line::default();
-                    }
-                    let index = virtual_row as usize / gap;
-                    if index >= text.len() {
-                        return Line::default();
-                    }
-                    let words = widgets::fit(&text[index].1, width);
-                    // Colours cross-fade from the last line's look to this one's.
-                    let before = colour_for(fade_for(index, cursor.previous.or(current)));
-                    let after = colour_for(fade_for(index, current));
-                    let colour = if t < 1.0 { before.mix(after, t) } else { after };
-                    let mut style = Style::new().fg(colour.into());
-                    if current != Some(index) {
-                        return Line::styled(words, style);
-                    }
-                    if t > 0.5 {
-                        style = style.add_modifier(Modifier::BOLD);
-                    }
-                    // The words light up one after another as they're sung.
-                    let count = text[index].1.split_whitespace().count();
-                    let sung = Lyrics::words_sung(text, index, position).min(count);
-                    let backwards = bidi::visual(&text[index].1) != text[index].1;
-                    let waiting = before.mix(theme.text.mix(theme.base(), 0.5), t);
-                    let mut spans = Vec::with_capacity(count * 2);
-                    for (k, word) in words.split_whitespace().enumerate() {
-                        // Right-to-left lines are laid out last word first.
-                        let k = if backwards {
-                            count.saturating_sub(k + 1)
-                        } else {
-                            k
-                        };
-                        if !spans.is_empty() {
-                            spans.push(Span::raw(" "));
-                        }
-                        let c = if k < sung { colour } else { waiting };
-                        spans.push(Span::styled(word.to_owned(), style.fg(c.into())));
-                    }
-                    Line::from(spans)
-                })
-                .collect()
-        }
-    };
-    let centred =
-        app.look != Look::Valley && matches!(app.lyrics, Lyrics::Synced(_) | Lyrics::Plain(_));
-    if app.look == Look::Valley {
-        for (row, line) in lines.iter().enumerate().take(usize::from(area.height)) {
-            let at = Rect {
-                y: area.y + row as u16,
-                height: 1,
-                ..area
-            };
-            widgets::hush_row(frame, at, line.width());
-        }
-    }
-    let paragraph = Paragraph::new(lines).alignment(if centred {
-        Alignment::Center
-    } else {
-        Alignment::Left
-    });
-    frame.render_widget(paragraph, area);
 }
 
 fn draw_queue(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
@@ -1448,11 +1293,11 @@ fn draw_focus(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
     let lyrics_area = widgets::centered(middle, 90, middle.height);
     match app.lyrics {
         Lyrics::Synced(_) | Lyrics::Plain(_) | Lyrics::Loading => {
-            if draw_big_lyrics(frame, app, theme, middle, now) {
+            if lyrics::draw_big(frame, app, theme, middle, now, Alignment::Center) {
                 // Set in big type.
             } else {
                 let gap = if middle.height >= 18 { 3 } else { 2 };
-                draw_lyrics(frame, app, theme, lyrics_area, now, Some(gap));
+                lyrics::draw(frame, app, theme, lyrics_area, now, Some(gap));
             }
         }
         _ => {
@@ -1478,107 +1323,6 @@ fn draw_focus(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
     let bar = widgets::centered(bar, 100.min(bar.width), 1);
     draw_progress(frame, app, theme, bar, now);
     draw_controls(frame, app, theme, controls, Alignment::Center);
-}
-
-/// The line being sung in huge type, its words lighting up as they come,
-/// with the lines around it in plain text. False (and nothing drawn) when
-/// there's no room or the words can't be set in big type.
-fn draw_big_lyrics(
-    frame: &mut Frame,
-    app: &mut App,
-    theme: &Theme,
-    area: Rect,
-    now: Instant,
-) -> bool {
-    let Lyrics::Synced(text) = &app.lyrics else {
-        return false;
-    };
-    if area.height < 16 || area.width < 60 {
-        return false;
-    }
-    let position = app.playback.position(now).saturating_add(LYRIC_LEAD_MS);
-    let line = Lyrics::current_line(text, position);
-    app.lyric_cursor.follow(line, now);
-    let Some(index) = line else {
-        return false;
-    };
-    let words: Vec<&str> = text[index].1.split_whitespace().collect();
-    if words.is_empty() {
-        return false;
-    }
-    // The largest type at which the line wraps into at most three rows.
-    let room = area.width.saturating_sub(4);
-    let space = |rows: u16| rows.div_ceil(2);
-    let wrap = |rows: u16| -> Option<Vec<Vec<(usize, u16)>>> {
-        let mut out: Vec<Vec<(usize, u16)>> = vec![Vec::new()];
-        let mut used = 0;
-        for (k, word) in words.iter().enumerate() {
-            let w = headline::width(word, rows)?;
-            if w > room {
-                return None;
-            }
-            if used > 0 && used + space(rows) + w > room {
-                out.push(Vec::new());
-                used = 0;
-            }
-            if used > 0 {
-                used += space(rows);
-            }
-            used += w;
-            out.last_mut()?.push((k, w));
-        }
-        Some(out)
-    };
-    let around = 4;
-    let Some((rows, wrapped)) = (headline::MIN_ROWS..=headline::MAX_ROWS)
-        .rev()
-        .filter_map(|rows| wrap(rows).map(|w| (rows, w)))
-        .find(|(rows, w)| w.len() <= 3 && w.len() as u16 * rows + around * 2 <= area.height)
-    else {
-        return false;
-    };
-    let tall = wrapped.len() as u16 * rows;
-    let top = area.y + (area.height - tall) / 2;
-    let sung = Lyrics::words_sung(text, index, position);
-    let arrive = ease(app.lyric_cursor.progress(now));
-    let backwards = bidi::visual(&text[index].1) != text[index].1;
-    for (r, line) in wrapped.iter().enumerate() {
-        let width: u16 =
-            line.iter().map(|(_, w)| w).sum::<u16>() + space(rows) * (line.len() as u16 - 1);
-        let left = area.x + (area.width - width.min(area.width)) / 2;
-        let mut pen = 0;
-        for &(k, w) in line {
-            let x = if backwards {
-                left + width - pen - w
-            } else {
-                left + pen
-            };
-            let lit = if k < sung { 1.0 } else { 0.26 };
-            let ink = theme.base().mix(theme.text, lit * arrive);
-            let at = Rect::new(x, top + r as u16 * rows, w, rows);
-            headline::draw(frame, at, words[k], rows, theme.base(), |_, _| ink);
-            pen += w + space(rows);
-        }
-    }
-    // One line before and two after, for the thread of it.
-    let mut quiet = |i: Option<usize>, y: u16, fade: f32| {
-        let Some((_, words)) = i.and_then(|i| text.get(i)) else {
-            return;
-        };
-        let colour = theme.sky.mix(theme.base(), fade);
-        widgets::centered_line(
-            frame,
-            Rect::new(area.x, y, area.width, 1).intersection(area),
-            Line::styled(
-                widgets::fit(words, usize::from(area.width)),
-                theme.fg(colour),
-            ),
-        );
-    };
-    quiet(index.checked_sub(1), top.saturating_sub(3), 0.55);
-    quiet(Some(index + 1), top + tall + 1, 0.25);
-    quiet(Some(index + 2), top + tall + 3, 0.6);
-    true
 }
 
 // ---- Cassette ------------------------------------------------------------
@@ -1653,6 +1397,7 @@ fn draw_cassette(
 
     // The shell, with a screw in each corner.
     widgets::hush(frame, shell);
+    widgets::outline(frame, shell, theme.text);
     frame.render_widget(
         Block::bordered()
             .border_type(BorderType::Rounded)

@@ -9,6 +9,7 @@ mod app;
 mod art;
 mod bidi;
 mod bindings;
+mod cipher;
 mod color;
 mod headline;
 mod input;
@@ -397,7 +398,7 @@ pub fn graphics_guess() -> &'static str {
 }
 
 /// The release whose "what's new" Ember shows once.
-const WELCOME_RELEASE: &str = "2.0";
+const WELCOME_RELEASE: &str = "2.1";
 
 /// Whether this release's "what's new" hasn't been shown yet.
 fn should_welcome(path: &std::path::Path) -> bool {

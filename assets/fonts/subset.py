@@ -2,7 +2,7 @@
 
 Run in a directory with the fonts installed; it writes the .ttf files there:
 
-    npm install @fontsource/red-hat-display @fontsource/cairo
+    npm install @fontsource/red-hat-display @fontsource/alexandria
     pip install fonttools brotli uharfbuzz
     python subset.py
 
@@ -79,14 +79,14 @@ def main():
         slim(font, f"red-hat-display-{part}.ttf", list(font.getBestCmap()))
 
     path = "full-arabic.ttf"
-    unpack(f"{FONTS}/cairo/files/cairo-arabic-900-normal.woff2", path)
+    unpack(f"{FONTS}/alexandria/files/alexandria-arabic-800-normal.woff2", path)
     font = TTFont(path)
     letters = list(font.getBestCmap())
     forms = presentation_forms(path, font)
     for table in font["cmap"].tables:
         if table.isUnicode():
             table.cmap.update(forms)
-    slim(font, "cairo-arabic.ttf", letters + list(forms))
+    slim(font, "alexandria-arabic.ttf", letters + list(forms))
 
 
 if __name__ == "__main__":

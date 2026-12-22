@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.1.0 — 2026-12-22
+
+### New
+
+- **Lyrics in huge type in Valley.** The line being sung is large enough to
+  read across the room, with the line before it above and the next one below,
+  and the landscape steps back behind them. Small windows keep the list.
+- **Letters that shuffle.** Lines still to come are characters of the
+  landscape. As their turn comes their letters change and settle into words,
+  in reading order, just before they're sung. After an instrumental break the
+  next line appears a few seconds early. Titles do it when the song changes,
+  and pop-up headings when they open. It holds still when you pause, and
+  Arabic stays joined while it changes.
+- **One landscape for every theme.** Flow, Vinyl, Wave, Glass, Cassette,
+  Aurora and Focus each have their own still view of the valley, with their
+  own sky. Horizon's sun and floor and Wave's bars are drawn in characters
+  too, covers hang in a white frame, and the small player for narrow windows
+  has the valley behind it.
+- **A new Arabic typeface.** Titles and big lyrics are set in Alexandria
+  instead of Cairo: rounder, wider open and easier to read.
+
+### Changed
+
+- Words always have clear space around them, so they never run into the
+  landscape.
+- In every theme the line being sung is white and the lines near it brighter.
+
 ## 2.0.0 — 2026-12-21
 
 A new look, in the style of [badiah.dev](https://www.badiah.dev). The colours

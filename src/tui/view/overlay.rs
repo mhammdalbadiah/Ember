@@ -564,20 +564,20 @@ fn draw_palette(
 fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
     let news: &[(&str, &str)] = &[
         (
-            "Valley, a new theme",
-            "Moonlit cliffs drawn in characters, in the album's colours.",
+            "Lyrics you can read from the sofa",
+            "In Valley the line being sung is set in huge type.",
         ),
         (
-            "Huge titles, in Arabic too",
-            "Song names are set in a real typeface instead of pixel letters.",
+            "Letters that shuffle",
+            "Lines arrive scrambled and settle into words just before their turn.",
         ),
         (
-            "Lyrics word by word",
-            "The line being sung lights up as it goes. Focus sets it in huge type.",
+            "One landscape",
+            "Every theme now lives in the valley, each with its own view of it.",
         ),
         (
-            "Pills, prompts and ruled lists",
-            "Every screen has a new look, and the top bar is clickable.",
+            "A new Arabic typeface",
+            "Arabic titles and big lyrics are set in Alexandria.",
         ),
     ];
     let width = 80.min(area.width);
@@ -599,13 +599,14 @@ fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
     .areas(inner);
     // The version in huge type, with a light sweeping across it.
     let sweep = (now.duration_since(app.started).as_secs_f32() * 0.4).fract() * 1.4 - 0.2;
-    let text = "Ember 2.0";
-    headline::draw(
+    let text = "Ember 2.1";
+    headline::draw_settling(
         frame,
         title,
         text,
         headline::MIN_ROWS,
         theme.surface,
+        app.heading,
         |x, _| {
             let shine = (1.0 - (x - sweep).abs() * 5.0).max(0.0);
             theme.text.mix(theme.accent, shine * 0.8)

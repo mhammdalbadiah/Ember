@@ -166,8 +166,8 @@ pub fn outline(frame: &mut Frame, area: Rect, colour: Rgb) {
     }
 }
 
-/// Take the landscape's characters out of `area` (keeping its light), so
-/// words there don't run into them.
+/// Take the scene's characters out of `area` (keeping its light), for
+/// things drawn there without a character in every cell.
 pub fn hush(frame: &mut Frame, area: Rect) {
     let buf = frame.buffer_mut();
     let area = area.intersection(buf.area);
@@ -176,18 +176,6 @@ pub fn hush(frame: &mut Frame, area: Rect) {
             buf[(x, y)].set_symbol(" ");
         }
     }
-}
-
-/// A row of `width` columns at `area`'s left edge, with a gap either side
-/// cleared of the landscape.
-pub fn hush_row(frame: &mut Frame, area: Rect, width: usize) {
-    if width == 0 || area.height == 0 {
-        return;
-    }
-    let width = (width as u16).min(area.width);
-    let x = area.x.saturating_sub(2);
-    let at = Rect::new(x, area.y, area.x - x + width + 2, 1);
-    hush(frame, at);
 }
 
 /// A pop-up window: a solid pane in the album's colour with a white frame,
@@ -229,9 +217,15 @@ pub fn modal(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, title: &st
     frame.render_widget(Paragraph::new(line), take(1));
     if pane.height >= 25 && headline::width(title, HEAD).is_some_and(|w| w <= pane.width - 4) {
         take(1);
-        headline::draw(frame, take(HEAD), title, HEAD, theme.surface, |_, _| {
-            theme.text
-        });
+        headline::draw_settling(
+            frame,
+            take(HEAD),
+            title,
+            HEAD,
+            theme.surface,
+            app.heading,
+            |_, _| theme.text,
+        );
     }
     if pane.height >= 10 {
         take(1);
