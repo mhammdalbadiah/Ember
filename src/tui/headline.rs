@@ -1,5 +1,5 @@
 //! Huge headlines: text set in a real typeface (Red Hat Display Black, with
-//! Cairo Black for Arabic), drawn with block characters.
+//! Alexandria ExtraBold for Arabic), drawn with block characters.
 //!
 //! Each cell is split into two by three blocks (two by two where the terminal
 //! may not have the finer characters). The shape comes from which blocks the
@@ -19,7 +19,11 @@ use std::{
 use fontdue::{Font, FontSettings};
 use ratatui::{Frame, layout::Rect};
 
-use super::{bidi, color::Rgb};
+use super::{
+    bidi,
+    cipher::{self, Settle},
+    color::Rgb,
+};
 
 /// The smallest size that still reads well, in rows.
 pub const MIN_ROWS: u16 = 4;
@@ -52,7 +56,7 @@ static FONTS: LazyLock<Vec<Font>> = LazyLock::new(|| {
     [
         &include_bytes!("../../assets/fonts/red-hat-display-latin.ttf")[..],
         &include_bytes!("../../assets/fonts/red-hat-display-latin-ext.ttf")[..],
-        &include_bytes!("../../assets/fonts/cairo-arabic.ttf")[..],
+        &include_bytes!("../../assets/fonts/alexandria-arabic.ttf")[..],
     ]
     .into_iter()
     .filter_map(|bytes| {
@@ -96,7 +100,7 @@ fn mask(text: &str, rows: u16) -> Option<Rc<Mask>> {
         if let Some((_, m)) = cache.iter().find(|((t, r), _)| *r == rows && t == text) {
             return m.clone();
         }
-        let made = set_type(text, rows).map(Rc::new);
+        let made = set_type(text, rows, |_, c| c).map(Rc::new);
         if cache.len() >= CACHE {
             cache.pop_front();
         }
@@ -105,13 +109,16 @@ fn mask(text: &str, rows: u16) -> Option<Rc<Mask>> {
     })
 }
 
-fn set_type(text: &str, rows: u16) -> Option<Mask> {
+/// Set `text`, with each letter's shape swapped for the one `swap` gives (by
+/// its place in the text) but the letters' places kept, so a headline whose
+/// letters shuffle doesn't jump about.
+fn set_type(text: &str, rows: u16, swap: impl Fn(usize, char) -> char) -> Option<Mask> {
     if text.trim().is_empty() || rows == 0 {
         return None;
     }
     // Arabic reaches further below the line than Latin does.
     let (above, below) = if is_arabic(text) {
-        (0.94, 0.46)
+        (1.0, 0.5)
     } else {
         (0.76, 0.2)
     };
@@ -124,24 +131,28 @@ fn set_type(text: &str, rows: u16) -> Option<Mask> {
     let mut pen = 0.0f32;
     let mut placed = Vec::new();
     let mut last_arabic = false;
-    for c in text.chars() {
+    for (i, c) in text.chars().enumerate() {
         if c == ' ' {
             pen += em * 0.24;
             last_arabic = false;
             continue;
         }
         let font = font_for(c)?;
-        let (m, bits) = font.rasterize(c, em);
+        let advance = font.metrics(c, em).advance_width;
+        let shown = swap(i, c);
+        let (m, bits) = font_for(shown).unwrap_or(font).rasterize(shown, em);
+        // A stand-in sits in the middle of the real letter's place.
+        let shift = (advance - m.advance_width) / 2.0;
         let arabic = is_arabic(c.encode_utf8(&mut [0; 4]));
         // Joined letters must touch; the rest are set tight.
         if !(arabic && last_arabic) && pen > 0.0 {
             pen += em * TRACKING;
         }
         last_arabic = arabic;
-        let x = pen + m.xmin as f32;
+        let x = pen + shift + m.xmin as f32;
         let y = baseline - (m.height as f32 + m.ymin as f32);
         placed.push((x, y, m.width, m.height, bits));
-        pen += m.advance_width;
+        pen += advance;
     }
     let left = placed
         .iter()
@@ -228,6 +239,29 @@ fn block(bits: usize, split: usize) -> char {
     }
 }
 
+/// Like [`draw`], with the letters `settle` hasn't reached yet still
+/// shuffling.
+pub fn draw_settling(
+    frame: &mut Frame,
+    area: Rect,
+    text: &str,
+    rows: u16,
+    base: Rgb,
+    settle: Settle,
+    ink: impl Fn(f32, f32) -> Rgb,
+) {
+    if settle.done() {
+        draw(frame, area, text, rows, base, ink);
+        return;
+    }
+    let text = bidi::visual(text);
+    let order = cipher::Order::of(&text);
+    let mask = set_type(&text, rows, |i, c| settle.letter(order, i, c));
+    if let Some(mask) = mask {
+        paint(frame, area, &mask, base, ink);
+    }
+}
+
 /// Draw `text` with its top left corner at `area`'s, `rows` tall, over
 /// whatever is there. `ink(x, y)` gives the colour across the headline
 /// (0 to 1 each way). `base` is the background where a cell has none.
@@ -239,9 +273,12 @@ pub fn draw(
     base: Rgb,
     ink: impl Fn(f32, f32) -> Rgb,
 ) {
-    let Some(mask) = mask(&bidi::visual(text), rows) else {
-        return;
-    };
+    if let Some(mask) = mask(&bidi::visual(text), rows) {
+        paint(frame, area, &mask, base, ink);
+    }
+}
+
+fn paint(frame: &mut Frame, area: Rect, mask: &Mask, base: Rgb, ink: impl Fn(f32, f32) -> Rgb) {
     let buf = frame.buffer_mut();
     let area = area.intersection(buf.area);
     for r in 0..mask.rows.min(area.height) {

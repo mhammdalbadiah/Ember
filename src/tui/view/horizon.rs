@@ -115,7 +115,10 @@ pub fn scene(app: &App, screen: Rect) -> Scene {
 /// the lyrics down the right.
 pub fn draw_wide(frame: &mut Frame, app: &mut App, theme: &Theme, now: Instant) {
     let s = scene(app, frame.area());
-    let _ = player::draw_cover(frame, app, theme, s.cover, now);
+    let slot = player::draw_cover(frame, app, theme, s.cover, now);
+    widgets::outline(frame, slot, theme.text);
+    // The song's details sit on the floor: the grid dims under them.
+    super::scene::quiet(frame, app, s.details, theme.base(), 1.0);
     player::draw_details_aligned(frame, app, theme, s.details, now, Alignment::Center);
     player::draw_panel(frame, app, theme, s.panel, now);
 }
@@ -161,8 +164,6 @@ pub fn backdrop(
     // The sun stays on the screen.
     let room = (s.sun_x - f32::from(screen.x) - 1.0) / 2.0;
     let radius = s.radius.min(room).max(2.0);
-    // The song's details sit on the floor: the grid dims under them.
-    let quiet = s.details;
 
     let width = usize::from(screen.width);
     let mut lit = vec![0.0f32; width];
@@ -216,7 +217,6 @@ pub fn backdrop(
             // Floor, drawn in half rows ("▀": the top half in the
             // foreground colour) so the grid's lines stay thin.
             let i = row - horizon;
-            let quiet_row = y >= quiet.top() && y < quiet.bottom();
             let mut halves = [Rgb(0, 0, 0); 2].map(|_| Vec::with_capacity(width));
             for (h, out) in halves.iter_mut().enumerate() {
                 let top = i + h as f32 * 0.5;
@@ -265,23 +265,24 @@ pub fn backdrop(
                 // Columns closer together than this blur: fade them out.
                 let spacing = gap * (top + 0.25) / k;
                 let crowd = ((spacing - 2.5) / 5.0).clamp(0.0, 1.0);
-                for (cx, l) in lit.iter().enumerate() {
-                    let mut strength = across.max(l * crowd).min(1.0) * fog * fade * 0.8;
-                    let x = screen.x + cx as u16;
-                    if quiet_row && x >= quiet.left() && x < quiet.right() {
-                        strength *= 0.3;
-                    }
+                for l in &lit {
+                    let strength = across.max(l * crowd).min(1.0) * fog * fade * 0.8;
                     out.push(ground.mix(line, strength));
                 }
             }
             for (cx, (upper, lower)) in halves[0].iter().zip(&halves[1]).enumerate() {
                 let cell = &mut buf[(screen.x + cx as u16, y)];
-                cell.set_symbol("▀");
-                cell.set_fg((*upper).into());
-                cell.set_bg((*lower).into());
+                // The brighter half: the grid's lines are one row thin.
+                let lit = if upper.luminance() > lower.luminance() {
+                    upper
+                } else {
+                    lower
+                };
+                cell.set_bg((*lit).into());
             }
         }
     }
+    super::scene::inscribe(frame, screen, base, 1.25);
 }
 
 #[cfg(test)]

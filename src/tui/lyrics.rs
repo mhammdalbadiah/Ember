@@ -19,6 +19,11 @@ fn base() -> String {
     LRCLIB.to_owned()
 }
 
+/// How long the letters of a line take to settle.
+pub const SETTLE_MS: u32 = 800;
+/// How long before singing starts again the next line shows up.
+pub const BREAK_ENDS_MS: u32 = 4_500;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lyrics {
     Loading,
@@ -67,6 +72,27 @@ impl Lyrics {
         Self::word_times(lines, index)
             .take_while(|t| *t <= position_ms)
             .count()
+    }
+
+    /// Whether line `index` has no words: a break in the singing.
+    pub fn is_rest(lines: &[(u32, String)], index: usize) -> bool {
+        lines
+            .get(index)
+            .is_none_or(|(_, words)| !words.chars().any(char::is_alphanumeric))
+    }
+
+    /// Whether letters are shuffling at `position_ms`: just after a line
+    /// starts, when the ones to come settle, and before singing starts
+    /// again after a break.
+    pub fn shuffling(lines: &[(u32, String)], position_ms: u32) -> bool {
+        let line = Self::current_line(lines, position_ms);
+        let start = line.map_or(0, |i| lines[i].0);
+        let next = line.map_or(0, |i| i + 1);
+        position_ms - start < SETTLE_MS
+            || (line.is_none_or(|i| Self::is_rest(lines, i))
+                && lines
+                    .get(next)
+                    .is_some_and(|(at, _)| at.saturating_sub(position_ms) < BREAK_ENDS_MS))
     }
 
     /// When the next word or line starts after `position_ms`.
@@ -237,6 +263,21 @@ mod tests {
         assert_eq!(Lyrics::words_sung(&lines, 0, next), 2);
         assert_eq!(Lyrics::next_change(&lines, 3_900), Some(4_000));
         assert_eq!(Lyrics::next_change(&lines, 9_000), None);
+    }
+
+    #[test]
+    fn letters_shuffle_around_a_lines_start_and_before_singing_resumes() {
+        let lines = vec![
+            (10_000, "one".to_owned()),
+            (14_000, "♪".to_owned()),
+            (30_000, "two".to_owned()),
+        ];
+        let at = |ms| Lyrics::shuffling(&lines, ms);
+        assert!(!at(3_000) && at(8_000), "the first line shows up in time");
+        assert!(at(10_100) && !at(12_000));
+        assert!(!at(20_000) && at(28_000));
+        assert!(Lyrics::is_rest(&lines, 1) && !Lyrics::is_rest(&lines, 0));
+        assert!(!at(40_000));
     }
 
     #[test]

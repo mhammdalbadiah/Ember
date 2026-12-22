@@ -14,12 +14,16 @@ use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use ratatui::layout::{Position, Rect, Size};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Position, Rect, Size},
+};
 use ratatui_image::protocol::Protocol;
 
 use super::{
     actions::{self, Action},
     bindings,
+    cipher::Settle,
     color::Rgb,
     input::Input,
     keymap,
@@ -65,12 +69,16 @@ const SLEEP_STEPS: [u64; 5] = [15, 30, 45, 60, 90];
 /// these, it wakes exactly when the clock, the progress bar or the lyrics
 /// change.
 const IDLE_FRAME: Duration = Duration::from_millis(250);
-/// How long the cover cross-fade takes.
 /// Lyrics are shown this far ahead, so a line appears as it's sung.
 pub const LYRIC_LEAD_MS: u32 = 250;
+/// Between frames while letters shuffle into place.
+const SHUFFLE_FRAME_MS: u32 = 60;
+/// How long the cover cross-fade takes.
 pub const COVER_FADE: Duration = Duration::from_millis(540);
 /// Pop-ups fade in over the dimmed player...
 pub const OVERLAY_OPEN: Duration = Duration::from_millis(170);
+/// The letters of a pop-up's heading settle over this long.
+pub const HEADING_SETTLES: Duration = Duration::from_millis(480);
 /// ...and out a little quicker.
 pub const OVERLAY_CLOSE: Duration = Duration::from_millis(130);
 /// The highlighted row in a list glides to the next one.
@@ -223,6 +231,15 @@ pub struct OverlayMotion {
 }
 
 impl OverlayMotion {
+    /// How far the open pop-up's heading has settled out of shuffling
+    /// letters, 0 to 1.
+    pub fn heading_level(&self, now: Instant) -> f32 {
+        self.opened.map_or(1.0, |at| {
+            let t = now.saturating_duration_since(at).as_secs_f32();
+            (t / HEADING_SETTLES.as_secs_f32()).min(1.0)
+        })
+    }
+
     /// How visible the open pop-up is, 0 to 1, eased.
     pub fn open_level(&self, now: Instant) -> f32 {
         let t = self.opened.map_or(1.0, |at| {
@@ -243,7 +260,7 @@ impl OverlayMotion {
     }
 
     fn is_animating(&self, now: Instant) -> bool {
-        self.open_level(now) < 1.0 || self.close_level(now) > 0.0
+        self.open_level(now) < 1.0 || self.heading_level(now) < 1.0 || self.close_level(now) > 0.0
     }
 }
 
@@ -475,6 +492,10 @@ pub struct App {
     /// Vinyl's record and Cassette's reels: spin up and coast down.
     pub spin: Spin,
     pub overlay_motion: OverlayMotion,
+    /// How the letters of the open pop-up's heading look this frame.
+    pub heading: Settle,
+    /// The backdrop as it was before anything was drawn over it.
+    pub scene: Option<Buffer>,
     pub highlight: Highlight,
     /// When the panel last switched between lyrics and the queue.
     pub panel_since: Option<Instant>,
@@ -538,6 +559,8 @@ impl App {
             heard: None,
             spin: Spin::default(),
             overlay_motion: OverlayMotion::default(),
+            heading: Settle::DONE,
+            scene: None,
             highlight: Highlight::default(),
             panel_since: None,
             welcome_pending: false,
@@ -649,6 +672,10 @@ impl App {
             (false, Some(_)) => self.overlay_motion.opened = None,
             _ => {}
         }
+        self.heading = Settle::new(
+            self.overlay_motion.heading_level(now),
+            self.shuffle_tick(now),
+        );
         if self.overlay_motion.close_level(now) <= 0.0 {
             self.overlay_motion.closing = None;
         }
@@ -717,6 +744,9 @@ impl App {
         }
         if let (Lyrics::Synced(lines), Panel::Lyrics) = (&self.lyrics, self.panel) {
             let lead = position.saturating_add(LYRIC_LEAD_MS);
+            if Lyrics::shuffling(lines, lead) {
+                wait = wait.min(SHUFFLE_FRAME_MS);
+            }
             // The next line, or the next word of this one.
             if let Some(at) = Lyrics::next_change(lines, lead) {
                 wait = wait.min(at - lead);
@@ -1240,6 +1270,17 @@ impl App {
     /// How far the colours are into the change to this song, 0 to 1.
     pub fn change_progress(&self, now: Instant) -> f32 {
         self.accent.progress(now)
+    }
+
+    /// How the letters of the song's title look right now: they shuffle into
+    /// place when the song changes.
+    pub fn title_settle(&self, now: Instant) -> Settle {
+        Settle::new(self.change_progress(now) * 1.7, self.shuffle_tick(now))
+    }
+
+    /// Counts up while letters shuffle outside the lyrics.
+    pub fn shuffle_tick(&self, now: Instant) -> u32 {
+        (now.saturating_duration_since(self.started).as_millis() / 60) as u32
     }
 
     /// After drawing: the logo size to encode, if not already done or underway.
