@@ -142,8 +142,8 @@ fn config_dir() -> PathBuf {
 pub const TEMPLATE: &str = r##"# Ember's settings. Every line starting with # is off; remove the # to use it.
 # Check this file with `ember doctor`. Changes apply the next time Ember opens.
 
-# The theme Ember starts with: flow, vinyl, wave, glass, cassette, aurora,
-# focus or horizon. Without it, Ember opens with the theme you last picked (t).
+# The theme Ember starts with: valley, flow, vinyl, wave, glass, cassette,
+# aurora, focus or horizon. Without it, Ember opens with the theme you last picked (t).
 # theme = "vinyl"
 
 # Show the song in your system's media controls and follow the media keys

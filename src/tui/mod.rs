@@ -10,6 +10,7 @@ mod art;
 mod bidi;
 mod bindings;
 mod color;
+mod headline;
 mod input;
 mod keymap;
 mod kitty;
@@ -23,6 +24,7 @@ mod spectrum;
 mod spin;
 mod theme;
 mod view;
+mod world;
 
 pub use bidi::BidiMode;
 pub use look::Look;
@@ -201,6 +203,9 @@ async fn event_loop(
     let (loaded_tx, mut loaded_rx) = mpsc::unbounded_channel();
     // Ghostty and kitty inflate compressed images; others may not.
     let compress = speaks_kitty_graphics(&|name: &str| std::env::var(name).ok());
+    let draws_shapes = draws_shapes(|name| std::env::var(name).ok());
+    view::configure_pills(draws_shapes);
+    headline::configure(draws_shapes);
     let media = Media::new(loaded_tx, picker, compress);
     if let Some(protocol) = media.graphics_protocol() {
         log::info!("drawing covers with the {protocol} graphics protocol");
@@ -222,8 +227,9 @@ async fn event_loop(
     // Listens to the computer's sound while Wave shows (Linux).
     let mut listener: Option<spectrum::Listener> = None;
     let mut listen_failed = false;
-    let logo_background = options
-        .paint_background
+    // Kitty graphics keep the logo's gaps clear, so the landscape shows
+    // through; the others need the background painted in.
+    let logo_background = (options.paint_background && app.cover_blocks_overlays)
         .then(|| theme::Theme::new(theme::DEFAULT_ACCENT, true).base());
     let mut input = EventStream::new();
     let mut redraw = true;
@@ -391,7 +397,7 @@ pub fn graphics_guess() -> &'static str {
 }
 
 /// The release whose "what's new" Ember shows once.
-const WELCOME_RELEASE: &str = "1.1";
+const WELCOME_RELEASE: &str = "2.0";
 
 /// Whether this release's "what's new" hasn't been shown yet.
 fn should_welcome(path: &std::path::Path) -> bool {
@@ -675,6 +681,20 @@ fn font_size() -> ratatui_image::FontSize {
         // Typical cell proportions when the terminal doesn't say.
         _ => ratatui_image::FontSize::new(10, 20),
     }
+}
+
+/// Terminals that draw half circles and sextant blocks themselves, whatever
+/// the font: pills get round ends and headlines smoother letters. Elsewhere
+/// Ember sticks to blocks every font has.
+fn draws_shapes(var: impl Fn(&str) -> Option<String>) -> bool {
+    let program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    if var("TMUX").is_some() && program == "tmux" {
+        return false;
+    }
+    speaks_kitty_graphics(&var)
+        || matches!(program.as_str(), "wezterm" | "iterm.app")
+        || var("WEZTERM_EXECUTABLE").is_some()
+        || windows_terminal(var)
 }
 
 /// Whether the environment names a terminal with kitty graphics.

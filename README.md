@@ -6,10 +6,10 @@
 
 **A fast, beautiful Spotify player for your terminal.**
 
-Album art in real pixels · synced lyrics (right to left too) · eight themes · written in Rust
+Album art in real pixels · lyrics that light up word by word · nine themes · written in Rust
 
 [![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml?query=branch%3Amain)
-![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-00CED1)
+![Version 1.1.0](https://img.shields.io/badge/version-2.0.0-00CED1)
 ![Fedora, macOS, Windows](https://img.shields.io/badge/runs%20on-Fedora%20·%20macOS%20·%20Windows-555)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust)
 ![License: MIT](https://img.shields.io/badge/license-MIT-555)
@@ -18,37 +18,39 @@ Album art in real pixels · synced lyrics (right to left too) · eight themes ·
 
 <br>
 
-<img src="docs/screenshot-starboy.jpg" alt="Ember playing Starboy by The Weeknd and Daft Punk: the album cover in full colour on the left, the song title in big pixel letters, and synced lyrics on the right with the current line highlighted in the album's red">
+<img src="docs/v2/valley.jpg" alt="Ember 2.0 in the Valley theme: moonlit cliffs drawn in text characters in the album's blue, the cover in a white frame, the song title in huge white letters, lyrics on the left and pill buttons along the top and bottom">
 
-<sub><i>Starboy, with the accent colour taken from the cover and the current lyric lit up. On macOS.</i></sub>
+<sub><i>Valley, the new default theme. The whole landscape is drawn in characters, in the album's own colours.</i></sub>
 
 <br><br>
 
-<img src="docs/screenshot-fairuz.jpg" alt="Ember playing Fayek Ya Hawa by Fairuz in the Glass theme: frosted panels in the album's warm beige, the cover on the left and Arabic lyrics on the right, read right to left with joined letters">
+<img src="docs/v2/colours.jpg" alt="The same theme with four songs: blue, orange, purple and gold, each taken from the album cover">
 
-<sub><i>Fairuz in the Glass theme. Arabic lyrics read right to left with joined letters, even where the terminal doesn't do it.</i></sub>
+<sub><i>Same theme, four songs. The colours always come from the cover.</i></sub>
 
 </div>
 
 <br>
 
 > [!NOTE]
-> **Ember 1.0 is here:** a command palette (`:`), the new **Horizon** theme,
-> a redesigned help screen and `ember doctor`. See [what's new](CHANGELOG.md).
+> **Ember 2.0 is here:** a new look inspired by [badiah.dev](https://www.badiah.dev),
+> the **Valley** theme, song titles in huge type (Arabic too) and lyrics that
+> light up word by word. See [what's new](CHANGELOG.md).
 
 ## Highlights
 
 | | |
 |---|---|
 | 🖼️ **Album art in the terminal** | Real pixels in kitty, WezTerm, Ghostty, foot, Konsole, iTerm2 and Windows Terminal (kitty, sixel or iTerm2 protocols); crisp half blocks everywhere else. |
-| 🎨 **Colours that follow the music** | The accent is taken from the cover (k-means clustering) and glides to the next one over a second and a half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`). |
-| 🎤 **Synced lyrics** | From [LRCLIB](https://lrclib.net), highlighted line by line and fading out around the current line. Plain lyrics scroll with the song. |
+| 🎨 **Colours that follow the music** | The accent is taken from the cover (k-means clustering) and glides to the next one over a second and a half while the cover cross-fades. The landscape, the lists and the buttons all follow it. Grey covers keep Ember's teal (`#00CED1`). |
+| 🅰️ **Huge titles** | Song names, greetings and pop-up headings are set in a real typeface, drawn with block characters. Arabic too, with joined letters. |
+| 🎤 **Lyrics word by word** | From [LRCLIB](https://lrclib.net). The line being sung lights up as it goes, and the lines around it fade out. (LRCLIB times whole lines; Ember spreads the words across each one, so they're close, not exact.) Plain lyrics scroll with the song. |
 | 🌍 **Arabic, Persian and Hebrew** | Lyrics read right to left with joined letters, even in terminals that don't do this themselves (Ghostty, kitty). |
-| 🪄 **Eight themes** | Horizon, Flow, Vinyl, Wave, Glass, Cassette, Aurora and Focus, each with its own layout. Press `t`. See [Themes](#themes). |
+| 🪄 **Nine themes** | Valley, Flow, Vinyl, Wave, Glass, Cassette, Aurora, Focus and Horizon, each with its own layout. Press `t`. See [Themes](#themes). |
 | ⌨️ **Command palette** | Press `:` (or `ctrl+k`) and type a few letters: "vin" for Vinyl, "sleep" for the timer, "like", "next". Every action is one search away, with its key beside it. |
 | ⚡ **Instant skips** | The next song (and its cover, colour and lyrics) is loaded ahead of time, so `n` and `p` change the screen the moment you press them. |
-| 🧈 **Smooth** | Every frame is one synchronized update, so nothing tears. Lyrics glide, toasts fade, and nothing is drawn between changes, so Ember stays near zero CPU while a song plays. |
-| ♥ **Like, sleep timer, mouse** | `f` adds the song to Liked Songs, `z` pauses after 15 to 90 minutes or at the end of the song, and the buttons, heart and volume bar are clickable. Drag the progress bar to scrub. |
+| 🧈 **Smooth** | Every frame is one synchronized update, so nothing tears. Lyrics glide, toasts fade, and in the still themes nothing is drawn between changes, so Ember uses next to no CPU while a song plays. |
+| ♥ **Like, sleep timer, mouse** | `f` adds the song to Liked Songs, `z` pauses after 15 to 90 minutes or at the end of the song, and the top bar, buttons, heart and volume bar are clickable. Drag the progress bar to scrub. |
 | 🔎 **Search, playlists, queue, devices** | In pop-ups, all from the keyboard. |
 | 🪟 **Fits any pane** | In a small window (a tmux split, a corner of the screen) Ember shows a compact player: the song, the heart and the bar. |
 | 🎮 **Discord status** | Your profile shows *Listening to Ember* with the song and cover. See [Discord](#show-what-you-play-on-discord). |
@@ -59,15 +61,27 @@ Album art in real pixels · synced lyrics (right to left too) · eight themes ·
 | 🧰 **Scriptable** | `ember next`, `ember play daft punk`, `ember status --json` and friends work without opening the player. |
 
 <details>
-<summary><b>More screenshots</b>: Horizon, Wave and Glass</summary>
+<summary><b>More screenshots</b>: home, Focus, Vinyl, library, command palette</summary>
 
 <br>
 
-![Ember 1.0 in the Horizon theme: the cover in front of a striped sun in the album's colours, the song on a neon grid floor, synced lyrics on the right](docs/screenshot-horizon.png)
+![The home screen: a huge greeting, the ways to start and the glowing coal, over a teal valley](docs/v2/home.jpg)
 
-![Ember on Fedora in the Wave theme: the cover and song side by side, synced lyrics, and bars that move with the music](docs/screenshot-wave.png)
+![Focus: the line being sung in huge white type](docs/v2/focus.jpg)
 
-![Ember on Fedora in the Glass theme: the cover on the left, synced lyrics on the right, frosted panels in the album's teal](docs/screenshot-glass.png)
+![Focus with Arabic lyrics: right to left, with joined letters](docs/v2/arabic.jpg)
+
+![Vinyl: the album on a turning record](docs/v2/vinyl.jpg)
+
+![The library in a white-framed window](docs/v2/library.jpg)
+
+![The command palette, opened from the prompt at the bottom](docs/v2/palette.jpg)
+
+**Before and after** (1.1 and 2.0, each with its default theme):
+
+![Ember 1.1 on the left and 2.0 on the right: the player and the search window](docs/v2/before-after.jpg)
+
+<sub><i>The songs, lyrics and covers in these pictures are made up.</i></sub>
 
 </details>
 
@@ -434,7 +448,7 @@ are kept.
 | `d` | choose the device |
 | `tab` | switch between lyrics and up next |
 | `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
-| mouse | click the buttons, ♥ or volume bar; drag the progress bar |
+| mouse | click the top bar, buttons, ♥, volume bar or the prompt at the bottom; drag the progress bar |
 | `:` or `ctrl+k` | command palette: type to find any action, `enter` runs it |
 | `?` | all keys, grouped |
 | `q` | quit (the music keeps playing in Spotify) |
@@ -446,16 +460,21 @@ right-to-left text to the terminal (Konsole is detected automatically).
 
 ## Themes
 
-![The four themes: Flow, Vinyl, Wave and Glass](docs/themes.png)
+![All nine themes with the same song: Valley, Flow, Vinyl, Wave, Glass, Cassette, Aurora, Focus and Horizon](docs/v2/themes.jpg)
 
-*Flow, Vinyl, Wave and Glass, here drawn with half blocks. In Ghostty and
-kitty the covers and the record are real pixels.*
-
-Press `t`, move with `↑` `↓` (or `1`–`8`) to preview, `enter` to keep the
+Press `t`, move with `↑` `↓` (or `1`–`9`) to preview, `enter` to keep the
 theme or `esc` to go back. Ember remembers your choice. The colours always
 come from the album art, whichever theme you pick.
 
 <img src="docs/vinyl.png" width="240" align="right" alt="The record in Vinyl, at full resolution">
+
+**Valley** is the theme Ember starts with (your own pick is kept if you
+already have one). Cliffs, a moon and stars are drawn in plain text
+characters, and you fly slowly through them while the song plays; pause and
+it glides to a stop. The cover hangs in a white frame, the title is as big
+as fits, and the lyrics run down the left. It redraws the whole window 12
+times a second, about 7 % of one CPU core in a 150×46 window here. Flow,
+Glass and Focus are lighter.
 
 **Vinyl** in Ghostty and kitty is drawn at your screen's own resolution
 (sharp on Retina), and the label turns at 24 frames a second, one slow turn
@@ -473,15 +492,15 @@ faster, as on a real deck.
 **Aurora** moves on the song's clock: the curtains drift while it plays
 and hold still when you pause.
 
-**Horizon** is Ember 1.0's showpiece: a sun in the album's two colours
+**Horizon** is a sunset: a sun in the album's two colours
 sits on the horizon behind the cover, its lower half cut by drifting
 stripes, and a neon grid floor rolls towards you on the song's clock (it
 stops when you pause and jumps when you seek). The song sits on the floor
 and the lyrics run down the right. The floor is drawn in half rows, so the
 grid lines stay thin in every terminal.
 
-**Focus** is for reading along: the song on one line at the top, the
-lyrics big and spaced out in the middle, the bar and buttons at the bottom.
+**Focus** is for reading along: the line being sung in huge type in the
+middle, the lines before and after it small and dim, the song at the top.
 
 **Wave**'s bars move like [cava](https://github.com/karlstav/cava): they
 jump up fast, fall back with gravity, and sink slowly to rest when you
@@ -769,16 +788,19 @@ src/
     app.rs           state and input handling; returns effects, does no I/O
     playback.rs      position extrapolation and smoothing
     media.rs         cover download/decode/encode and lyrics, off the UI task
-    look.rs          the eight themes and the saved choice
+    look.rs          the nine themes and the saved choice
     actions.rs       every player action: the command palette and help screen
     bindings.rs      keys moved in config.toml
+    world.rs         Valley's landscape, drawn in characters
+    headline.rs      huge titles: real fonts drawn with block characters
     art.rs           theme pictures: the record, Flow's neighbours, Glass's blur, Wave's bars
     kitty.rs         small compressed kitty images for animated art (Ghostty, kitty)
     bidi.rs          right-to-left layout and Arabic letter joining
     palette.rs       k-means accent colour from the cover
     lyrics.rs        LRCLIB client and LRC parser
     theme.rs color.rs  theme derived from the accent, colour maths
-    view/            drawing: player, sign-in, pop-ups, logo
+    view/            drawing: player, Valley and home, sign-in, pop-ups, logo
+assets/fonts/        the headline fonts, cut down to the letters needed
 tests/               sign-in flow end to end; Web API client against a fake server
 ```
 
@@ -818,3 +840,9 @@ cargo fmt
 
 Debug builds read `EMBER_DEV_API_BASE` and `EMBER_DEV_LRCLIB_BASE` to talk to
 local mocks of the Spotify Web API and LRCLIB, for UI work without an account.
+
+## Credits
+
+The headlines are set in [Red Hat Display](https://github.com/RedHatOfficial/RedHatFont)
+and [Cairo](https://github.com/Gue3bara/Cairo) (Arabic), both under the
+[SIL Open Font License](assets/fonts/OFL-RedHatDisplay.txt).

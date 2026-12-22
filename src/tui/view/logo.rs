@@ -6,14 +6,11 @@ use std::time::Instant;
 use ratatui::{
     Frame,
     layout::{Rect, Size},
-    style::{Color, Style},
-    text::{Line, Span},
-    widgets::Paragraph,
 };
 use ratatui_image::Image;
 
 use super::widgets;
-use crate::tui::{app::App, color::Rgb, logo, theme::Theme};
+use crate::tui::{app::App, color::Rgb, logo};
 
 /// The logo's footprint in cells: big when there's room, else small.
 pub fn size_for(height: u16) -> Size {
@@ -25,7 +22,7 @@ pub fn size_for(height: u16) -> Size {
 }
 
 /// Draw the logo centred at the top of `area`.
-pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, size: Size, now: Instant) {
+pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, size: Size, now: Instant) {
     let slot = Rect {
         height: size.height.min(area.height),
         ..widgets::centered(area, size.width, area.height)
@@ -48,35 +45,56 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, size: S
     }
 
     let factor = (logo::SIZE / usize::from(size.width)).max(1);
-    frame.render_widget(
-        Paragraph::new(lines(&logo::frames()[index], factor, theme.bg)),
-        slot,
-    );
+    let (side, pixels) = logo::scaled(&logo::frames()[index], factor);
+    let buf = frame.buffer_mut();
+    for cell in blocks(side, &pixels) {
+        let at = (slot.x + cell.x, slot.y + cell.y);
+        if cell.x >= slot.width || cell.y >= slot.height {
+            continue;
+        }
+        // Only the coal is drawn: what's behind shows around it.
+        let Some(target) = buf.cell_mut(at) else {
+            continue;
+        };
+        target.set_symbol(cell.symbol).set_fg(cell.fg.into());
+        if let Some(bg) = cell.bg {
+            target.set_bg(bg.into());
+        }
+    }
 }
 
-/// Half-block lines: each cell shows two pixels, top as foreground.
-fn lines(frame: &logo::Frame, factor: usize, background: Option<Rgb>) -> Vec<Line<'static>> {
-    let (side, pixels) = logo::scaled(frame, factor);
-    let bg = background.map_or(Color::Reset, Color::from);
-    (0..side / 2)
-        .map(|row| {
-            let spans: Vec<Span> = (0..side)
-                .map(|x| {
-                    let top = pixels[row * 2 * side + x];
-                    let bottom = pixels[(row * 2 + 1) * side + x];
-                    match (top, bottom) {
-                        (None, None) => Span::styled(" ", Style::new().bg(bg)),
-                        (Some(t), b) => Span::styled(
-                            "▀",
-                            Style::new().fg(t.into()).bg(b.map_or(bg, Color::from)),
-                        ),
-                        (None, Some(b)) => Span::styled("▄", Style::new().fg(b.into()).bg(bg)),
-                    }
-                })
-                .collect();
-            Line::from(spans)
-        })
-        .collect()
+/// A cell of the logo in half blocks.
+struct Block {
+    x: u16,
+    y: u16,
+    symbol: &'static str,
+    fg: Rgb,
+    bg: Option<Rgb>,
+}
+
+/// Half blocks for a square picture: each cell shows two pixels, top as
+/// foreground. Cells with nothing in them are left out.
+fn blocks(side: usize, pixels: &[Option<Rgb>]) -> Vec<Block> {
+    let mut out = Vec::new();
+    for row in 0..side / 2 {
+        for x in 0..side {
+            let top = pixels[row * 2 * side + x];
+            let bottom = pixels[(row * 2 + 1) * side + x];
+            let (symbol, fg, bg) = match (top, bottom) {
+                (None, None) => continue,
+                (Some(t), b) => ("▀", t, b),
+                (None, Some(b)) => ("▄", b, None),
+            };
+            out.push(Block {
+                x: x as u16,
+                y: row as u16,
+                symbol,
+                fg,
+                bg,
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -86,11 +104,11 @@ mod tests {
     #[test]
     fn half_block_sizes() {
         let frame = &logo::frames()[0];
-        let big = lines(frame, 2, None);
-        assert_eq!(big.len(), 16);
-        assert!(big.iter().all(|l| l.width() == 32));
-        let small = lines(frame, 4, None);
-        assert_eq!(small.len(), 8);
-        assert!(small.iter().all(|l| l.width() == 16));
+        for (factor, cols, rows) in [(2, 32, 16), (4, 16, 8)] {
+            let (side, pixels) = logo::scaled(frame, factor);
+            let cells = blocks(side, &pixels);
+            assert!(!cells.is_empty());
+            assert!(cells.iter().all(|c| c.x < cols && c.y < rows));
+        }
     }
 }

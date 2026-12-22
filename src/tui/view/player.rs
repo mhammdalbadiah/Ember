@@ -11,19 +11,23 @@ use ratatui::{
     widgets::{Block, BorderType, Paragraph},
 };
 
-use super::{logo, widgets};
+use unicode_width::UnicodeWidthStr;
+
+use super::{valley, widgets};
 use crate::{
-    engine::Repeat,
+    engine::{Repeat, TrackInfo},
     tui::{
         app::{App, ArtKey, ArtKind, Control, LYRIC_LEAD_MS, Panel},
-        art,
+        art, bidi,
         color::Rgb,
+        headline,
         look::Look,
         lyrics::Lyrics,
         media::Picture,
         playback::{PlayStatus, format_time},
         spectrum,
         theme::{self, Theme},
+        world,
     },
 };
 
@@ -35,11 +39,10 @@ const PEEK: u16 = 7;
 pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
     let area = widgets::inset(area, 2, 1);
     if app.playback.track.is_none() {
-        draw_idle(frame, app, theme, area, now);
+        valley::draw_home(frame, app, theme, area, now);
         return;
     }
     let look = app.look;
-    let glass = look == Look::Glass && theme.bg.is_some();
     if look == Look::Focus {
         draw_focus(frame, app, theme, area, now);
         return;
@@ -66,13 +69,33 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             Look::Flow => draw_flow_wide(frame, app, theme, area, now),
             Look::Vinyl => draw_vinyl_wide(frame, app, theme, area, now),
             Look::Wave => draw_wave_wide(frame, app, theme, area, now),
-            Look::Glass => draw_glass_wide(frame, app, theme, area, now, glass),
+            Look::Glass => {
+                let glass = theme.bg.is_some();
+                draw_glass_wide(frame, app, theme, area, now, glass);
+            }
             Look::Cassette => draw_cassette_wide(frame, app, theme, area, now),
             Look::Aurora => draw_glass_wide(frame, app, theme, area, now, false),
             Look::Horizon => super::horizon::draw_wide(frame, app, theme, now),
+            Look::Valley => valley::draw_wide(frame, app, theme, area, now),
             Look::Focus => {}
         }
     } else {
+        draw_small(frame, app, theme, area, now);
+    }
+}
+
+/// The cover beside the details and the panel underneath, for windows
+/// without room for a theme's own layout.
+pub(super) fn draw_small(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) {
+    let look = app.look;
+    let glass = look == Look::Glass && theme.bg.is_some();
+    {
         // Cover beside the details, panel underneath.
         let top_height = 11.min(area.height);
         let [top, _, panel] = Layout::vertical([
@@ -111,6 +134,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             height: details.height.min(tall),
             ..details
         };
+        if matches!(look, Look::Valley | Look::Flow | Look::Cassette) {
+            widgets::hush(
+                frame,
+                Rect {
+                    x: details.x.saturating_sub(2),
+                    width: details.width + details.x.min(2),
+                    ..details
+                },
+            );
+        }
         draw_details(frame, app, theme, details, now);
         if panel.height >= 4 {
             draw_panel(frame, app, theme, panel, now);
@@ -123,11 +156,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
 /// Flow: the covers in a row across the top middle, the song centred under
 /// them, the lyrics below.
 fn draw_flow_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
-    let title_width = app
-        .playback
-        .track
-        .as_ref()
-        .map_or(0, |t| t.title.chars().count() as u16 * BIG_W);
+    let title_width = title_width(app);
     let details_width = title_width.clamp(52, area.width.max(52));
     let tall = if area.height >= 34 {
         details_height(app, details_width, DETAILS_TALL)
@@ -183,7 +212,7 @@ fn draw_vinyl_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, 
     ])
     .areas(right);
     let slot = draw_vinyl(frame, app, theme, record, now);
-    let width = slot.width.max(48).min(right.width);
+    let width = slot.width.max(48).max(title_width(app)).min(right.width);
     draw_details_aligned(
         frame,
         app,
@@ -209,11 +238,7 @@ fn draw_wave_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, n
         Constraint::Min(0),
     ])
     .areas(area);
-    let title_width = app
-        .playback
-        .track
-        .as_ref()
-        .map_or(0, |t| t.title.chars().count() as u16 * BIG_W);
+    let title_width = title_width(app);
     let row = widgets::centered(top, stage * 2 + 4 + title_width.max(52), stage);
     let [cover, _, details] = Layout::horizontal([
         Constraint::Length(stage * 2),
@@ -275,7 +300,7 @@ fn draw_glass_wide(
     ])
     .areas(left);
     let slot = draw_cover(frame, app, theme, cover, now);
-    let width = slot.width.max(48).min(left.width);
+    let width = slot.width.max(48).max(title_width(app)).min(left.width);
     let details = Rect {
         x: left.x + (left.width - width) / 2,
         width,
@@ -292,6 +317,7 @@ fn draw_glass_wide(
 pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
     let Some(base) = theme.bg else { return };
     if app.playback.track.is_none() {
+        valley::backdrop(frame, app, theme, area, now);
         return;
     }
     let (w, h) = (f32::from(area.width.max(1)), f32::from(area.height.max(1)));
@@ -373,6 +399,7 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
             }
         }
         Look::Horizon => super::horizon::backdrop(frame, app, theme, area, base, now),
+        Look::Valley => valley::backdrop(frame, app, theme, area, now),
         Look::Flow => ambient(frame, app, theme, area, now, (0.5, 0.22)),
         // The record's art carries its own background: no wash behind it.
         Look::Vinyl => {}
@@ -421,7 +448,15 @@ fn ambient(
                 c = from.backdrop.at(u, v).mix(c, t);
             }
             let strength = 0.10 + 0.62 * glow;
-            buf[(x, y)].set_bg(base.mix(deepen(c), strength).into());
+            let paper = base.mix(deepen(c), strength);
+            // The light is drawn in characters too, denser where the cover
+            // is brighter, quiet enough to read over.
+            let bright = c.luminance().sqrt();
+            let ink = paper.mix(c.mix(theme.accent, 0.3), 0.10 + 0.26 * glow);
+            buf[(x, y)]
+                .set_symbol(world::character(0.12 + bright * glow * 0.8))
+                .set_fg(ink.into())
+                .set_bg(paper.into());
         }
     }
 }
@@ -633,114 +668,6 @@ fn draw_record(frame: &mut Frame, frames: &[Picture], slot: Rect, position: Opti
     }
 }
 
-fn draw_idle(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
-    if app.playback.status == PlayStatus::Loading {
-        let spin = widgets::spinner(now.duration_since(app.started).as_millis());
-        let line = Line::styled(format!("{spin} Starting playback…"), theme.accent_style());
-        let logo_size = logo::size_for(area.height.saturating_sub(3));
-        let block = widgets::centered(area, area.width, logo_size.height + 2);
-        logo::draw(frame, app, theme, block, logo_size, now);
-        let text = Rect {
-            y: block.y + logo_size.height + 1,
-            height: 1,
-            ..block
-        };
-        frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), text);
-        return;
-    }
-    // A home screen: the ember, a welcome, and a row of tiles for the
-    // ways to start something.
-    let tiles: [(&str, &str, &str); 4] = [
-        ("/", "Search", "songs, artists"),
-        ("l", "Library", "your playlists"),
-        ("L", "Liked Songs", "songs you love"),
-        ("d", "Devices", "pick a speaker"),
-    ];
-    const TILE_W: u16 = 26;
-    const TILE_H: u16 = 5;
-    let across: u16 = if area.width >= TILE_W * 4 + 6 {
-        4
-    } else if area.width >= TILE_W * 2 + 2 {
-        2
-    } else {
-        1
-    };
-    let rows = 4u16.div_ceil(across);
-    let tiles_h = if area.height >= 20 { rows * TILE_H } else { 0 };
-    let text_h = 4;
-    let logo_size = logo::size_for(area.height.saturating_sub(tiles_h + text_h + 3).min(18));
-    let block_h = logo_size.height + 1 + text_h + tiles_h;
-    let block = widgets::centered(area, area.width, block_h);
-    logo::draw(frame, app, theme, block, logo_size, now);
-    let mut y = block.y + logo_size.height + 1;
-
-    let hello = match app.username.as_deref() {
-        Some(name) => format!("Welcome back, {}", widgets::fit(name, 30)),
-        None => "Welcome to Ember".to_owned(),
-    };
-    let text = vec![
-        Line::styled(hello, widgets::bold().fg(theme.text.into())),
-        Line::styled(
-            "Nothing is playing yet. Pick something to start.",
-            theme.fg(theme.subtle),
-        ),
-        Line::styled(
-            "Paste a Spotify link anywhere to play it, or press space to resume.",
-            theme.fg(theme.muted),
-        ),
-    ];
-    frame.render_widget(
-        Paragraph::new(text).alignment(Alignment::Center),
-        Rect {
-            y,
-            height: 3.min(area.bottom().saturating_sub(y)),
-            ..block
-        },
-    );
-    y += text_h;
-    if tiles_h == 0 {
-        return;
-    }
-    let row_w = across * TILE_W + (across - 1) * 2;
-    let x0 = area.x + area.width.saturating_sub(row_w) / 2;
-    for (i, (key, name, blurb)) in tiles.iter().enumerate() {
-        let (col, row) = (i as u16 % across, i as u16 / across);
-        let tile = Rect::new(
-            x0 + col * (TILE_W + 2),
-            y + row * TILE_H,
-            TILE_W,
-            TILE_H - 1,
-        )
-        .intersection(area);
-        if tile.height < 3 {
-            continue;
-        }
-        // Each tile takes a step along the album palette.
-        let tint = theme.accent.mix(theme.secondary, i as f32 / 3.0);
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(theme.fg(tint.mix(theme.base(), 0.45)))
-            .style(Style::new().bg(theme.base().mix(tint, 0.08).into()));
-        let inner = block.inner(tile);
-        frame.render_widget(block, tile);
-        let lines = vec![
-            Line::from(vec![
-                Span::styled(
-                    format!(" {key} "),
-                    Style::new()
-                        .fg(theme.base().into())
-                        .bg(tint.into())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  "),
-                Span::styled(*name, widgets::bold().fg(theme.text.into())),
-            ]),
-            Line::styled(format!("     {blurb}"), theme.fg(theme.muted)),
-        ];
-        frame.render_widget(Paragraph::new(lines), widgets::inset(inner, 1, 0));
-    }
-}
-
 /// The cover, centred and as large as fits (cells are about twice as tall
 /// as they are wide). Returns the area it occupies.
 pub(super) fn draw_cover(
@@ -795,19 +722,20 @@ fn draw_details(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now
 /// Rows of the song details: with the big title, or the plain one.
 pub const DETAILS_TALL: u16 = 12;
 pub const DETAILS: u16 = 9;
-/// Columns and rows per letter of the big title.
-const BIG_W: u16 = 4;
-const BIG_H: u16 = 4;
+/// Rows of the big title.
+const BIG_H: u16 = headline::MIN_ROWS;
 
-/// Whether `title` can be drawn in big letters within `width` columns: only
-/// for scripts the pixel font has (Arabic and the like stay crisp text).
+/// Whether `title` can be set in big type within `width` columns.
 fn big_title_fits(title: &str, width: u16) -> bool {
-    let letters = title.chars().count() as u16;
-    !title.is_empty()
-        && letters * BIG_W <= width
-        && title
-            .chars()
-            .all(|c| c.is_ascii_graphic() || c == ' ' || ('\u{a0}'..='\u{ff}').contains(&c))
+    headline::width(title, BIG_H).is_some_and(|w| w <= width)
+}
+
+/// The columns this song's big title takes (0 if it can't be set).
+pub(super) fn title_width(app: &App) -> u16 {
+    let track = app.playback.track.as_ref();
+    track
+        .and_then(|t| headline::width(&t.title, BIG_H))
+        .unwrap_or(0)
 }
 
 /// How tall the details are for this song in `width` columns.
@@ -824,36 +752,76 @@ pub fn details_height(app: &App, width: u16, room: u16) -> u16 {
     }
 }
 
-/// The title in big pixel letters, lit from below: text-white at the top
-/// easing into the accent.
+/// The title in big type.
 fn draw_big_title(frame: &mut Frame, theme: &Theme, area: Rect, title: &str, align: Alignment) {
-    use tui_big_text::{BigText, PixelSize};
-    let width = title.chars().count() as u16 * BIG_W;
-    let x = start_x(area, width, align);
-    let at = Rect::new(x, area.y, width.min(area.width), BIG_H.min(area.height));
-    let big = BigText::builder()
-        .pixel_size(PixelSize::Quadrant)
-        .style(Style::new().fg(theme.text.into()))
-        .lines(vec![Line::from(title.to_owned())])
-        .build();
-    frame.render_widget(big, at);
-    let buf = frame.buffer_mut();
-    for y in at.top()..at.bottom() {
-        let t = f32::from(y - at.y) / f32::from(BIG_H.max(2) - 1);
-        // Text-white at the top, through the album's second tone, into
-        // the accent at the bottom.
-        let colour = if t < 0.5 {
-            theme.text.mix(theme.secondary, t * 2.0 * 0.8)
-        } else {
-            theme
-                .text
-                .mix(theme.secondary, 0.8)
-                .mix(theme.accent, (t - 0.5) * 2.0)
-        };
-        for x in at.left()..at.right() {
-            buf[(x, y)].set_fg(colour.into());
-        }
+    let width = headline::width(title, BIG_H).unwrap_or(0);
+    let at = Rect {
+        x: start_x(area, width, align),
+        width: width.min(area.width),
+        ..area
+    };
+    headline::draw(frame, at, title, BIG_H, theme.base(), |_, _| theme.text);
+}
+
+/// The prompt line over the title: whether it plays, and the heart.
+pub(super) fn draw_status(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) {
+    draw_status_aligned(frame, app, theme, area, now, Alignment::Left);
+}
+
+fn draw_status_aligned(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+    align: Alignment,
+) {
+    if area.height == 0 {
+        return;
     }
+    let label = match app.playback.status {
+        PlayStatus::Playing => "now playing".to_owned(),
+        PlayStatus::Paused => "paused".to_owned(),
+        PlayStatus::Loading => {
+            let spin = widgets::spinner(now.duration_since(app.started).as_millis());
+            format!("{spin} loading")
+        }
+        PlayStatus::Idle => "stopped".to_owned(),
+    };
+    let mut parts = vec![
+        (
+            Span::styled(widgets::prompt(app), theme.fg(theme.sky)),
+            None,
+        ),
+        (
+            Span::styled(
+                label,
+                widgets::bold()
+                    .fg(theme.text.into())
+                    .add_modifier(Modifier::UNDERLINED),
+            ),
+            None,
+        ),
+    ];
+    if let Some(liked) = app.liked {
+        let (heart, colour) = if liked {
+            ("  ♥ ", theme.accent)
+        } else {
+            ("  ♡ ", theme.subtle)
+        };
+        parts.push((Span::styled(heart, theme.fg(colour)), Some(Control::Like)));
+    }
+    if app.look == Look::Valley {
+        let width = parts.iter().map(|(s, _)| s.width()).sum();
+        widgets::hush_row(frame, area, width);
+    }
+    draw_buttons(frame, app, area, parts, align);
 }
 
 /// The song, progress and controls, with the text rows aligned as asked.
@@ -869,35 +837,8 @@ pub(super) fn draw_details_aligned(
         return;
     };
     let width = area.width as usize;
-    let spin = widgets::spinner(now.duration_since(app.started).as_millis());
-    let (glyph, label, colour) = match app.playback.status {
-        PlayStatus::Playing => ("▶", "now playing", theme.accent),
-        PlayStatus::Paused => ("❚❚", "paused", theme.muted),
-        PlayStatus::Loading => (spin, "loading", theme.accent),
-        PlayStatus::Idle => ("■", "stopped", theme.muted),
-    };
-    let mut status = vec![
-        Span::styled(format!("{glyph} "), theme.fg(colour)),
-        Span::styled(widgets::spaced(label), theme.fg(colour)),
-    ];
-    let heart = match app.liked {
-        Some(true) => Some(Span::styled("♥", theme.fg(theme.accent))),
-        Some(false) => Some(Span::styled("♡", theme.fg(theme.muted))),
-        None => None,
-    };
-    if let Some(heart) = heart
-        && let Some(r) = widgets::row(area, 0)
-    {
-        status.push(Span::raw("   "));
-        status.push(heart);
-        let line = Line::from(status.clone());
-        let x = start_x(r, line.width() as u16, align) + line.width() as u16 - 1;
-        // A little wider than the glyph, so it's easy to hit.
-        let hit = Rect::new(x.saturating_sub(1), r.y, 3, 1).intersection(r);
-        app.hits.controls.push((hit, Control::Like));
-    }
     if let Some(r) = widgets::row(area, 0) {
-        frame.render_widget(Paragraph::new(Line::from(status)).alignment(align), r);
+        draw_status_aligned(frame, app, theme, r, now, align);
     }
     // The title: big when it fits and there's room, else bold text.
     let big = area.height >= DETAILS_TALL && big_title_fits(&track.title, area.width);
@@ -927,20 +868,19 @@ pub(super) fn draw_details_aligned(
     let rows: Vec<Line> = if big {
         let mut spans = vec![Span::styled(
             widgets::fit(&artist, width * 3 / 5),
-            widgets::bold().fg(theme.subtle.into()),
+            widgets::bold().fg(theme.text.into()),
         )];
         if !album.is_empty() {
-            spans.push(Span::styled("  ·  ", theme.fg(theme.border)));
             spans.push(Span::styled(
-                widgets::fit(&album, width * 2 / 5),
-                theme.fg(theme.muted),
+                format!("   {}", widgets::fit(&album, width * 2 / 5)),
+                theme.fg(theme.sky),
             ));
         }
         vec![Line::from(spans)]
     } else {
         vec![
-            Line::styled(widgets::fit(&artist, width), theme.fg(theme.subtle)),
-            Line::styled(widgets::fit(&album, width), theme.fg(theme.muted)),
+            Line::styled(widgets::fit(&artist, width), theme.fg(theme.text)),
+            Line::styled(widgets::fit(&album, width), theme.fg(theme.sky)),
         ]
     };
     for line in rows {
@@ -954,14 +894,20 @@ pub(super) fn draw_details_aligned(
         draw_progress(frame, app, theme, r, now);
     }
     if let Some(r) = widgets::row(area, y + 2) {
-        draw_controls(frame, app, theme, r);
+        draw_controls(frame, app, theme, r, Alignment::Center);
     }
     if let Some(r) = widgets::row(area, y + 3) {
         draw_volume(frame, app, theme, r);
     }
 }
 
-fn draw_progress(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
+pub(super) fn draw_progress(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) {
     let position = app.playback.position(now);
     let duration = app.playback.track.as_ref().map_or(0, |t| t.duration_ms);
     let elapsed = format_time(position);
@@ -1034,15 +980,16 @@ fn start_x(area: Rect, width: u16, align: Alignment) -> u16 {
     }
 }
 
-/// Draw `parts` centred in `area`, recording where the clickable ones went.
+/// Draw `parts` in `area`, recording where the clickable ones went.
 fn draw_buttons(
     frame: &mut Frame,
     app: &mut App,
     area: Rect,
     parts: Vec<(Span<'static>, Option<Control>)>,
+    align: Alignment,
 ) {
     let width: usize = parts.iter().map(|(s, _)| s.width()).sum();
-    let mut x = start_x(area, width as u16, Alignment::Center);
+    let mut x = start_x(area, width as u16, align);
     for (span, control) in &parts {
         let w = span.width() as u16;
         if let Some(control) = control {
@@ -1054,71 +1001,71 @@ fn draw_buttons(
         x += w;
     }
     let line = Line::from(parts.into_iter().map(|(s, _)| s).collect::<Vec<_>>());
-    frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), area);
+    frame.render_widget(Paragraph::new(line).alignment(align), area);
 }
 
-fn draw_controls(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-    // Buttons are chips: a soft pill for each, lit in the album's colours
-    // when on, and the play button solid in the accent.
-    let chip_bg = theme.base().mix(theme.text, 0.07);
-    let chip = |active: bool| {
-        if active {
-            Style::new()
-                .fg(theme.accent.into())
-                .bg(theme.base().mix(theme.accent, 0.22).into())
-                .add_modifier(Modifier::BOLD)
+pub(super) fn draw_controls(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    align: Alignment,
+) {
+    // Every button is a pill: dark ones to press, the album's colour when
+    // switched on, and a white one to play.
+    let wide = area.width >= 52;
+    let playing = app.playback.status == PlayStatus::Playing;
+    let repeat = match app.playback.repeat {
+        _ if !wide => " ↻ ",
+        Repeat::Off => " repeat ",
+        Repeat::Context => " repeat all ",
+        Repeat::Track => " repeat one ",
+    };
+    let toggle = |on: bool| {
+        if on {
+            (theme.ink, theme.accent)
         } else {
-            Style::new().fg(theme.subtle.into()).bg(chip_bg.into())
+            (theme.text, theme.ink)
         }
     };
-    let play = match app.playback.status {
-        PlayStatus::Playing => "  ❚❚  ",
-        _ => "  ▶   ",
-    };
-    let repeat = match app.playback.repeat {
-        Repeat::Off => " ↻ repeat ",
-        Repeat::Context => " ↻ all ",
-        Repeat::Track => " ↻ one ",
-    };
-    let wide = area.width >= 46;
-    let shuffle = if wide { " ⇄ shuffle " } else { " ⇄ " };
-    let repeat = if wide { repeat } else { " ↻ " };
-    let button = Style::new()
-        .fg(theme.base().into())
-        .bg(theme.accent.into())
-        .add_modifier(Modifier::BOLD);
-    let skip = Style::new().fg(theme.text.into()).bg(chip_bg.into());
-    let gap = |n: usize| (Span::raw(" ".repeat(n)), None);
-    let parts = vec![
+    let dark = (theme.text, theme.ink);
+    let buttons = [
+        (" ◀◀ ", dark, Control::Previous),
         (
-            Span::styled(shuffle, chip(app.playback.shuffle)),
-            Some(Control::Shuffle),
+            if playing { "  ❚❚  " } else { "  ▶  " },
+            (theme.ink, theme.text),
+            Control::PlayPause,
         ),
-        gap(if wide { 3 } else { 1 }),
-        (Span::styled(" ◀◀ ", skip), Some(Control::Previous)),
-        gap(1),
-        (Span::styled(play, button), Some(Control::PlayPause)),
-        gap(1),
-        (Span::styled(" ▶▶ ", skip), Some(Control::Next)),
-        gap(if wide { 3 } else { 1 }),
+        (" ▶▶ ", dark, Control::Next),
         (
-            Span::styled(repeat, chip(app.playback.repeat != Repeat::Off)),
-            Some(Control::Repeat),
+            if wide { " shuffle " } else { " ⇄ " },
+            toggle(app.playback.shuffle),
+            Control::Shuffle,
+        ),
+        (
+            repeat,
+            toggle(app.playback.repeat != Repeat::Off),
+            Control::Repeat,
         ),
     ];
-    draw_buttons(frame, app, area, parts);
+    let mut parts = Vec::new();
+    for (label, (ink, paper), control) in buttons {
+        if !parts.is_empty() {
+            parts.push((Span::raw(" "), None));
+        }
+        let pill = widgets::pill(label, ink, paper);
+        parts.extend(pill.into_iter().map(|s| (s, Some(control))));
+    }
+    draw_buttons(frame, app, area, parts, align);
 }
 
-fn draw_volume(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+pub(super) fn draw_volume(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let volume = app.playback.volume;
     let filled = ((usize::from(volume) + 5) / 10).min(10);
     let parts = vec![
-        (Span::styled("vol ", theme.fg(theme.muted)), None),
+        (Span::styled("vol ", theme.fg(theme.sky)), None),
         (
-            Span::styled(
-                "▰".repeat(filled),
-                theme.fg(theme.secondary.mix(theme.accent, 0.5)),
-            ),
+            Span::styled("▰".repeat(filled), theme.fg(theme.text)),
             Some(Control::Volume),
         ),
         (
@@ -1126,11 +1073,11 @@ fn draw_volume(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             Some(Control::Volume),
         ),
         (
-            Span::styled(format!(" {volume:>3}%"), theme.fg(theme.subtle)),
+            Span::styled(format!(" {volume:>3}%"), theme.fg(theme.text)),
             None,
         ),
     ];
-    draw_buttons(frame, app, area, parts);
+    draw_buttons(frame, app, area, parts, Alignment::Center);
     // The two halves of the bar click as one.
     let bar: Vec<Rect> = app
         .hits
@@ -1155,31 +1102,33 @@ pub(super) fn draw_panel(
     area: Rect,
     now: Instant,
 ) {
-    let [tabs, _, body] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-    ])
-    .areas(area);
-    let tab = |name: &str, active: bool| {
-        if active {
-            Span::styled(
-                widgets::spaced(name),
-                theme.accent_style().add_modifier(Modifier::UNDERLINED),
-            )
-        } else {
-            Span::styled(widgets::spaced(name), theme.fg(theme.muted))
+    // With the navigation in the header, the whole panel is words.
+    let body = if super::has_nav(frame.area()) {
+        area
+    } else {
+        let [tabs, _, body] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(area);
+        let mut parts = Vec::new();
+        for (name, panel) in [(" lyrics ", Panel::Lyrics), (" up next ", Panel::Queue)] {
+            let pill = if app.panel == panel {
+                widgets::pill(name, theme.ink, theme.text)
+            } else {
+                widgets::pill(name, theme.text, theme.ink)
+            };
+            let control = Some(Control::Panel(panel));
+            parts.extend(pill.into_iter().map(|s| (s, control)));
+            parts.push((Span::raw(" "), None));
         }
+        if app.panel == Panel::Lyrics && matches!(app.lyrics, Lyrics::Plain(_)) {
+            parts.push((Span::styled(" not synced", theme.fg(theme.muted)), None));
+        }
+        draw_buttons(frame, app, tabs, parts, Alignment::Left);
+        body
     };
-    let mut spans = vec![
-        tab("lyrics", app.panel == Panel::Lyrics),
-        Span::raw("    "),
-        tab("up next", app.panel == Panel::Queue),
-    ];
-    if app.panel == Panel::Lyrics && matches!(app.lyrics, Lyrics::Plain(_)) {
-        spans.push(Span::styled("    not synced", theme.fg(theme.muted)));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), tabs);
 
     match app.panel {
         Panel::Lyrics => draw_lyrics(frame, app, theme, body, now, None),
@@ -1244,7 +1193,13 @@ fn draw_lyrics(
             let to = current.unwrap_or(0) as f32 * gap as f32;
             let from = cursor.previous.map_or(to, |p| p as f32 * gap as f32);
             let scroll = (from + (to - from) * t).round() as isize - focus_row as isize;
-            let highlight = theme.accent.mix(theme.text, 0.25);
+            // White over the landscape; the album's colour elsewhere.
+            let highlight = if app.look == Look::Valley {
+                theme.text
+            } else {
+                theme.accent.mix(theme.text, 0.25)
+            };
+            let position = app.playback.position(now).saturating_add(LYRIC_LEAD_MS);
             // How faded a line is, 0 (bright) to 1 (gone), for the line sung.
             let fade_for = |index: usize, sung: Option<usize>| -> f32 {
                 match sung {
@@ -1252,7 +1207,7 @@ fn draw_lyrics(
                     _ => {
                         let distance = sung.map_or(index + 1, |c| c.abs_diff(index));
                         let past = sung.is_some_and(|c| index < c);
-                        (0.12 + distance as f32 * 0.09 + if past { 0.12 } else { 0.0 }).min(0.62)
+                        (0.24 + distance as f32 * 0.07 + if past { 0.08 } else { 0.0 }).min(0.66)
                     }
                 }
             };
@@ -1261,7 +1216,12 @@ fn draw_lyrics(
                     highlight
                 } else {
                     // The album's second tone colours the lines around.
-                    theme.text.mix(theme.secondary, 0.3).mix(theme.base(), fade)
+                    let around = if app.look == Look::Valley {
+                        theme.text.mix(theme.sky, 0.45)
+                    } else {
+                        theme.text.mix(theme.secondary, 0.3)
+                    };
+                    around.mix(theme.base(), fade)
                 }
             };
             (0..height as isize)
@@ -1280,15 +1240,48 @@ fn draw_lyrics(
                     let after = colour_for(fade_for(index, current));
                     let colour = if t < 1.0 { before.mix(after, t) } else { after };
                     let mut style = Style::new().fg(colour.into());
-                    if current == Some(index) && t > 0.5 {
+                    if current != Some(index) {
+                        return Line::styled(words, style);
+                    }
+                    if t > 0.5 {
                         style = style.add_modifier(Modifier::BOLD);
                     }
-                    Line::styled(words, style)
+                    // The words light up one after another as they're sung.
+                    let count = text[index].1.split_whitespace().count();
+                    let sung = Lyrics::words_sung(text, index, position).min(count);
+                    let backwards = bidi::visual(&text[index].1) != text[index].1;
+                    let waiting = before.mix(theme.text.mix(theme.base(), 0.5), t);
+                    let mut spans = Vec::with_capacity(count * 2);
+                    for (k, word) in words.split_whitespace().enumerate() {
+                        // Right-to-left lines are laid out last word first.
+                        let k = if backwards {
+                            count.saturating_sub(k + 1)
+                        } else {
+                            k
+                        };
+                        if !spans.is_empty() {
+                            spans.push(Span::raw(" "));
+                        }
+                        let c = if k < sung { colour } else { waiting };
+                        spans.push(Span::styled(word.to_owned(), style.fg(c.into())));
+                    }
+                    Line::from(spans)
                 })
                 .collect()
         }
     };
-    let centred = matches!(app.lyrics, Lyrics::Synced(_) | Lyrics::Plain(_));
+    let centred =
+        app.look != Look::Valley && matches!(app.lyrics, Lyrics::Synced(_) | Lyrics::Plain(_));
+    if app.look == Look::Valley {
+        for (row, line) in lines.iter().enumerate().take(usize::from(area.height)) {
+            let at = Rect {
+                y: area.y + row as u16,
+                height: 1,
+                ..area
+            };
+            widgets::hush_row(frame, at, line.width());
+        }
+    }
     let paragraph = Paragraph::new(lines).alignment(if centred {
         Alignment::Center
     } else {
@@ -1311,35 +1304,41 @@ fn draw_queue(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Inst
             "Nothing queued. Press / and then tab to add songs.",
             theme.fg(theme.muted),
         )],
-        Some(queue) => queue
-            .iter()
-            .take(area.height as usize)
-            .enumerate()
-            .map(|(i, t)| {
+        Some(queue) => {
+            // Ruled rows, like a table of contents, when there's room.
+            let ruled = area.height >= 9;
+            let per = if ruled { 2 } else { 1 };
+            let rule = theme.fg(theme.text.mix(theme.base(), 0.72));
+            let row = |(i, t): (usize, &TrackInfo)| {
                 let number = format!("{:>2}  ", i + 1);
                 let time = format!("  {}", format_time(t.duration_ms));
                 let room = width.saturating_sub(number.len() + time.len());
                 let title = widgets::fit(&t.title, room);
-                let artist_room =
-                    room.saturating_sub(unicode_width::UnicodeWidthStr::width(title.as_str()) + 3);
+                let artist_room = room.saturating_sub(title.width() + 3);
                 let artist = if artist_room > 4 {
-                    format!(" · {}", widgets::fit(&t.artist_line(), artist_room))
+                    format!("   {}", widgets::fit(&t.artist_line(), artist_room - 1))
                 } else {
                     String::new()
                 };
-                let used = number.len()
-                    + unicode_width::UnicodeWidthStr::width(title.as_str())
-                    + unicode_width::UnicodeWidthStr::width(artist.as_str());
+                let used = number.len() + title.width() + artist.width();
                 let pad = " ".repeat(width.saturating_sub(used + time.len()));
                 Line::from(vec![
-                    Span::styled(number, theme.fg(theme.muted)),
-                    Span::styled(title, theme.fg(theme.text)),
-                    Span::styled(artist, theme.fg(theme.muted)),
+                    Span::styled(number, theme.fg(theme.sky)),
+                    Span::styled(title, widgets::bold().fg(theme.text.into())),
+                    Span::styled(artist, theme.fg(theme.subtle)),
                     Span::raw(pad),
-                    Span::styled(time, theme.fg(theme.muted)),
+                    Span::styled(time, theme.fg(theme.text)),
                 ])
-            })
-            .collect(),
+            };
+            let mut lines = Vec::new();
+            for entry in queue.iter().take(area.height as usize / per).enumerate() {
+                if ruled {
+                    lines.push(Line::styled("─".repeat(width), rule));
+                }
+                lines.push(row(entry));
+            }
+            lines
+        }
     };
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -1442,20 +1441,24 @@ fn draw_focus(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
             Some(Control::Like),
         ));
     }
-    draw_buttons(frame, app, top, parts);
+    draw_buttons(frame, app, top, parts, Alignment::Center);
 
     // The words, with three rows between lines; without synced lyrics the
     // song's name sits in the middle instead.
     let lyrics_area = widgets::centered(middle, 90, middle.height);
     match app.lyrics {
         Lyrics::Synced(_) | Lyrics::Plain(_) | Lyrics::Loading => {
-            let gap = if middle.height >= 18 { 3 } else { 2 };
-            draw_lyrics(frame, app, theme, lyrics_area, now, Some(gap));
+            if draw_big_lyrics(frame, app, theme, middle, now) {
+                // Set in big type.
+            } else {
+                let gap = if middle.height >= 18 { 3 } else { 2 };
+                draw_lyrics(frame, app, theme, lyrics_area, now, Some(gap));
+            }
         }
         _ => {
             let rows = [
                 Line::styled(
-                    widgets::spaced(&widgets::fit(&track.title, 40)),
+                    widgets::fit(&track.title, 60),
                     widgets::bold().fg(theme.text.into()),
                 ),
                 Line::default(),
@@ -1474,7 +1477,108 @@ fn draw_focus(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: 
 
     let bar = widgets::centered(bar, 100.min(bar.width), 1);
     draw_progress(frame, app, theme, bar, now);
-    draw_controls(frame, app, theme, controls);
+    draw_controls(frame, app, theme, controls, Alignment::Center);
+}
+
+/// The line being sung in huge type, its words lighting up as they come,
+/// with the lines around it in plain text. False (and nothing drawn) when
+/// there's no room or the words can't be set in big type.
+fn draw_big_lyrics(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) -> bool {
+    let Lyrics::Synced(text) = &app.lyrics else {
+        return false;
+    };
+    if area.height < 16 || area.width < 60 {
+        return false;
+    }
+    let position = app.playback.position(now).saturating_add(LYRIC_LEAD_MS);
+    let line = Lyrics::current_line(text, position);
+    app.lyric_cursor.follow(line, now);
+    let Some(index) = line else {
+        return false;
+    };
+    let words: Vec<&str> = text[index].1.split_whitespace().collect();
+    if words.is_empty() {
+        return false;
+    }
+    // The largest type at which the line wraps into at most three rows.
+    let room = area.width.saturating_sub(4);
+    let space = |rows: u16| rows.div_ceil(2);
+    let wrap = |rows: u16| -> Option<Vec<Vec<(usize, u16)>>> {
+        let mut out: Vec<Vec<(usize, u16)>> = vec![Vec::new()];
+        let mut used = 0;
+        for (k, word) in words.iter().enumerate() {
+            let w = headline::width(word, rows)?;
+            if w > room {
+                return None;
+            }
+            if used > 0 && used + space(rows) + w > room {
+                out.push(Vec::new());
+                used = 0;
+            }
+            if used > 0 {
+                used += space(rows);
+            }
+            used += w;
+            out.last_mut()?.push((k, w));
+        }
+        Some(out)
+    };
+    let around = 4;
+    let Some((rows, wrapped)) = (headline::MIN_ROWS..=headline::MAX_ROWS)
+        .rev()
+        .filter_map(|rows| wrap(rows).map(|w| (rows, w)))
+        .find(|(rows, w)| w.len() <= 3 && w.len() as u16 * rows + around * 2 <= area.height)
+    else {
+        return false;
+    };
+    let tall = wrapped.len() as u16 * rows;
+    let top = area.y + (area.height - tall) / 2;
+    let sung = Lyrics::words_sung(text, index, position);
+    let arrive = ease(app.lyric_cursor.progress(now));
+    let backwards = bidi::visual(&text[index].1) != text[index].1;
+    for (r, line) in wrapped.iter().enumerate() {
+        let width: u16 =
+            line.iter().map(|(_, w)| w).sum::<u16>() + space(rows) * (line.len() as u16 - 1);
+        let left = area.x + (area.width - width.min(area.width)) / 2;
+        let mut pen = 0;
+        for &(k, w) in line {
+            let x = if backwards {
+                left + width - pen - w
+            } else {
+                left + pen
+            };
+            let lit = if k < sung { 1.0 } else { 0.26 };
+            let ink = theme.base().mix(theme.text, lit * arrive);
+            let at = Rect::new(x, top + r as u16 * rows, w, rows);
+            headline::draw(frame, at, words[k], rows, theme.base(), |_, _| ink);
+            pen += w + space(rows);
+        }
+    }
+    // One line before and two after, for the thread of it.
+    let mut quiet = |i: Option<usize>, y: u16, fade: f32| {
+        let Some((_, words)) = i.and_then(|i| text.get(i)) else {
+            return;
+        };
+        let colour = theme.sky.mix(theme.base(), fade);
+        widgets::centered_line(
+            frame,
+            Rect::new(area.x, y, area.width, 1).intersection(area),
+            Line::styled(
+                widgets::fit(words, usize::from(area.width)),
+                theme.fg(colour),
+            ),
+        );
+    };
+    quiet(index.checked_sub(1), top.saturating_sub(3), 0.55);
+    quiet(Some(index + 1), top + tall + 1, 0.25);
+    quiet(Some(index + 2), top + tall + 3, 0.6);
+    true
 }
 
 // ---- Cassette ------------------------------------------------------------
@@ -1498,7 +1602,7 @@ fn draw_cassette_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rec
     ])
     .areas(right);
     let shell = draw_cassette(frame, app, theme, tape, now);
-    let width = shell.width.max(48).min(right.width);
+    let width = shell.width.max(48).max(title_width(app)).min(right.width);
     draw_details_aligned(
         frame,
         app,
@@ -1548,6 +1652,7 @@ fn draw_cassette(
     let tape = Rgb(132, 88, 54).mix(theme.accent, 0.12);
 
     // The shell, with a screw in each corner.
+    widgets::hush(frame, shell);
     frame.render_widget(
         Block::bordered()
             .border_type(BorderType::Rounded)

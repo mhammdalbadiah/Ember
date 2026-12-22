@@ -1,4 +1,4 @@
-//! Pop-ups: search, library, devices, open link, client ID and help.
+//! Pop-ups: search, library, devices, open link, client ID, themes and help.
 
 use std::time::Instant;
 
@@ -17,6 +17,7 @@ use crate::{
     tui::{
         actions::{self, Group},
         app::{App, Overlay, filtered},
+        headline,
         input::Input,
         look::Look,
         playback::format_time,
@@ -48,10 +49,10 @@ pub fn draw(
     };
     let glow = &glow;
     let spin = widgets::spinner(now.duration_since(app.started).as_millis());
-    let wide = widgets::centered(area, 84, area.height.saturating_sub(2).min(26));
+    let wide = widgets::centered(area, 84, area.height.min(38));
     match overlay {
         Overlay::Search(search) => {
-            let inner = widgets::modal(frame, theme, wide, "Search");
+            let inner = widgets::modal(frame, app, theme, wide, "Search");
             let [input, _, list, hint] = sections(inner);
             draw_input(
                 frame,
@@ -83,7 +84,7 @@ pub fn draw(
             );
         }
         Overlay::Library { filter, selected } => {
-            let inner = widgets::modal(frame, theme, wide, "Your library");
+            let inner = widgets::modal(frame, app, theme, wide, "Library");
             let [input, _, list, hint] = sections(inner);
             draw_input(frame, theme, input, filter, "Filter playlists");
             match &app.playlists {
@@ -119,9 +120,14 @@ pub fn draw(
             );
         }
         Overlay::Devices { selected } => {
-            let height = (app.devices.len() as u16 + 6).clamp(8, 16);
-            let inner =
-                widgets::modal(frame, theme, widgets::centered(area, 56, height), "Play on");
+            let height = (app.devices.len() as u16 * 2 + 8).clamp(12, 22);
+            let inner = widgets::modal(
+                frame,
+                app,
+                theme,
+                widgets::centered(area, 60, height),
+                "Devices",
+            );
             let [list, hint] =
                 Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
             if app.devices.is_empty() {
@@ -142,7 +148,7 @@ pub fn draw(
                     .devices
                     .iter()
                     .enumerate()
-                    .map(|(i, d)| {
+                    .flat_map(|(i, d)| {
                         let marker = if d.is_active { "● " } else { "  " };
                         let line = Line::from(vec![
                             Span::styled(marker, theme.fg(theme.accent)),
@@ -152,10 +158,13 @@ pub fn draw(
                             ),
                             Span::styled(format!("  {}", d.kind), theme.fg(theme.muted)),
                         ]);
-                        selectable(theme, line, glow(i, *selected), list.width)
+                        [
+                            widgets::hairline(theme, theme.surface, list.width),
+                            selectable(theme, line, glow(i, *selected), list.width),
+                        ]
                     })
                     .collect();
-                frame.render_widget(Paragraph::new(lines), widgets::inset(list, 0, 1));
+                frame.render_widget(Paragraph::new(lines), list);
             }
             hints(
                 frame,
@@ -165,12 +174,7 @@ pub fn draw(
             );
         }
         Overlay::Link { input, error } => {
-            let inner = widgets::modal(
-                frame,
-                theme,
-                widgets::centered(area, 72, 9),
-                "Open a Spotify link",
-            );
+            let inner = widgets::modal(frame, app, theme, widgets::centered(area, 72, 13), "Open");
             prompt(
                 frame,
                 theme,
@@ -184,9 +188,10 @@ pub fn draw(
         Overlay::ClientId { input, error } => {
             let inner = widgets::modal(
                 frame,
+                app,
                 theme,
-                widgets::centered(area, 76, 12),
-                "Your own client ID",
+                widgets::centered(area, 76, 15),
+                "Client ID",
             );
             prompt(
                 frame,
@@ -200,9 +205,9 @@ pub fn draw(
                  the default.",
             );
         }
-        Overlay::Help => draw_help(frame, theme, area),
+        Overlay::Help => draw_help(frame, app, theme, area),
         Overlay::Palette { input, selected } => {
-            draw_palette(frame, theme, area, input, *selected, glow);
+            draw_palette(frame, app, theme, area, input, *selected, glow);
         }
         Overlay::Welcome => draw_welcome(frame, app, theme, area, now),
         Overlay::Themes { selected, .. } => draw_themes(frame, app, theme, area, *selected, glow),
@@ -221,9 +226,9 @@ fn sections(inner: Rect) -> [Rect; 4] {
 }
 
 fn draw_input(frame: &mut Frame, theme: &Theme, area: Rect, input: &Input, placeholder: &str) {
-    let mut spans = vec![Span::styled("› ", theme.accent_style())];
+    let mut spans = vec![Span::styled("❯ ", widgets::bold().fg(theme.sky.into()))];
     if input.text.is_empty() {
-        spans.push(Span::styled("▏", theme.fg(theme.accent)));
+        spans.push(Span::styled("▏", theme.fg(theme.sky)));
         spans.push(Span::styled(placeholder.to_owned(), theme.fg(theme.muted)));
     } else {
         // Keep the end of long input visible.
@@ -237,7 +242,7 @@ fn draw_input(frame: &mut Frame, theme: &Theme, area: Rect, input: &Input, place
             text[start..].to_owned(),
             widgets::bold().fg(theme.text.into()),
         ));
-        spans.push(Span::styled("▏", theme.fg(theme.accent)));
+        spans.push(Span::styled("▏", theme.fg(theme.sky)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -296,10 +301,9 @@ fn hints(frame: &mut Frame, theme: &Theme, area: Rect, pairs: &[(&str, &str)]) {
 
 fn kind_colour(theme: &Theme, kind: CatalogKind) -> Style {
     let hue = match kind {
-        CatalogKind::Track => theme.accent,
-        CatalogKind::Album => theme.secondary,
-        CatalogKind::Artist => theme.accent.mix(theme.text, 0.5),
-        CatalogKind::Playlist | CatalogKind::Collection => theme.secondary.mix(theme.accent, 0.5),
+        CatalogKind::Track | CatalogKind::Collection => theme.accent.mix(theme.sky, 0.4),
+        CatalogKind::Album => theme.secondary.mix(theme.text, 0.35),
+        CatalogKind::Artist | CatalogKind::Playlist => theme.sky,
     };
     theme.fg(hue)
 }
@@ -327,7 +331,7 @@ fn draw_items(
     glow: &dyn Fn(usize, usize) -> f32,
 ) {
     let per: usize = if area.height >= 10 { 3 } else { 1 };
-    let height = area.height as usize / per;
+    let height = (area.height as usize + per / 3) / per;
     let width = area.width as usize;
     let selected = selected.min(items.len().saturating_sub(1));
     let first = selected.saturating_sub(height.saturating_sub(1));
@@ -377,7 +381,7 @@ fn draw_items(
             Span::styled(label, kind_colour(theme, item.kind)),
         ];
         if !item.detail.is_empty() {
-            below.push(Span::styled("  ·  ", theme.fg(theme.border)));
+            below.push(Span::raw("   "));
             below.push(Span::styled(
                 widgets::fit(&item.detail, width.saturating_sub(24)),
                 theme.fg(theme.subtle),
@@ -385,39 +389,45 @@ fn draw_items(
         }
         lines.push(selectable(theme, top, weight, area.width));
         lines.push(selectable(theme, Line::from(below), weight, area.width));
-        lines.push(Line::default());
+        lines.push(widgets::hairline(theme, theme.surface, area.width));
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// Mark the selected row with a bar and a tinted background. `weight`
-/// (0 to 1) is how selected it is, so the highlight can glide between
-/// rows: the tint and the bar fade rather than jump.
+/// Mark the selected row: ink on white, like the page you're on in the
+/// navigation. `weight` (0 to 1) is how selected it is, so the highlight
+/// can glide between rows: the colours fade rather than jump.
 fn selectable<'a>(theme: &Theme, line: Line<'a>, weight: f32, width: u16) -> Line<'a> {
     let weight = weight.clamp(0.0, 1.0);
-    let bar = theme.surface.mix(theme.accent, weight);
-    let mut spans = vec![Span::styled(
-        if weight > 0.02 { "▌ " } else { "  " },
-        theme.fg(bar),
-    )];
+    let mut spans = vec![Span::raw("  ")];
     spans.extend(line.spans);
     let mut line = Line::from(spans);
     if weight > 0.02 {
+        for span in &mut line.spans {
+            if let Some(fg) = span.style.fg.and_then(super::cell_rgb) {
+                span.style.fg = Some(fg.mix(theme.ink, weight).into());
+            }
+            if let Some(bg) = span.style.bg.and_then(super::cell_rgb) {
+                span.style.bg = Some(bg.mix(theme.text, weight).into());
+            }
+        }
         let pad = (width as usize).saturating_sub(line.width());
         line.spans.push(Span::raw(" ".repeat(pad)));
-        let tint = theme.surface.mix(theme.accent, 0.22 * weight);
-        line = line.style(Style::new().bg(tint.into()));
+        let paper = theme.surface.mix(theme.text, weight);
+        line = line.style(Style::new().bg(paper.into()));
     }
     line
 }
 
 /// Every key, grouped, in two columns when there's room. The list is the
 /// command palette's, so the two always agree.
-fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
+fn draw_help(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let entries: Vec<actions::Entry> = actions::all()
         .into_iter()
         .filter(|e| !e.keys.is_empty())
         .collect();
+    let two = area.width >= 84;
+    let column = if two { 36 } else { 40 };
     let group_lines = |groups: &[Group]| -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         for group in groups {
@@ -425,20 +435,22 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
                 lines.push(Line::default());
             }
             lines.push(Line::styled(
-                widgets::spaced(&group.name().to_uppercase()),
-                widgets::bold().fg(theme.secondary.mix(theme.text, 0.3).into()),
+                group.name(),
+                widgets::bold().fg(theme.text.into()),
             ));
+            lines.push(widgets::hairline(theme, theme.surface, column));
             for e in entries.iter().filter(|e| e.group == *group) {
                 lines.push(Line::from(vec![
-                    Span::styled(format!("{:>6}", e.keys), theme.accent_style()),
-                    Span::raw("   "),
+                    Span::styled(
+                        format!("{:<8}", e.keys),
+                        widgets::bold().fg(theme.sky.into()),
+                    ),
                     Span::styled(e.label.clone(), theme.fg(theme.text)),
                 ]));
             }
         }
         lines
     };
-    let two = area.width >= 84;
     let (left, right) = if two {
         (
             group_lines(&[Group::Playback]),
@@ -449,14 +461,21 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
     };
     let rows = left.len().max(right.len()) as u16;
     let width = if two { 84 } else { 46 };
-    let height = (rows + 6).min(area.height);
-    let inner = widgets::modal(frame, theme, widgets::centered(area, width, height), "Keys");
+    let height = rows + 2;
+    let height = (height + widgets::modal_chrome(height + 6)).min(area.height);
+    let inner = widgets::modal(
+        frame,
+        app,
+        theme,
+        widgets::centered(area, width, height),
+        "Help",
+    );
     let [body, _, hint] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .areas(widgets::inset(inner, 1, 1));
+    .areas(inner);
     if two {
         let [l, r] = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
             .areas(body);
@@ -480,6 +499,7 @@ fn draw_help(frame: &mut Frame, theme: &Theme, area: Rect) {
 /// The command palette: type a few letters of anything Ember can do.
 fn draw_palette(
     frame: &mut Frame,
+    app: &App,
     theme: &Theme,
     area: Rect,
     input: &Input,
@@ -487,16 +507,16 @@ fn draw_palette(
     glow: &dyn Fn(usize, usize) -> f32,
 ) {
     let entries = actions::matching(&input.text);
-    let height = 20.min(area.height);
-    // Near the top, like a launcher, so the eye starts where you type.
+    let height = 26.min(area.height);
+    // It opens upwards from the prompt bar.
     let width = 72.min(area.width);
     let at = Rect {
         x: area.x + (area.width - width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 4,
+        y: area.bottom().saturating_sub(height),
         width,
         height,
     };
-    let inner = widgets::modal(frame, theme, at, "Command palette");
+    let inner = widgets::modal(frame, app, theme, at, "Commands");
     let [field, _, list, hint] = sections(inner);
     draw_input(
         frame,
@@ -523,18 +543,10 @@ fn draw_palette(
             };
             let pad = (room + 8).saturating_sub(label.width() + keys.width());
             let line = Line::from(vec![
-                Span::styled(
-                    format!("{:<9}", e.group.name()),
-                    theme.fg(theme.secondary.mix(theme.muted, 0.4)),
-                ),
+                Span::styled(format!("{:<9}", e.group.name()), theme.fg(theme.muted)),
                 Span::styled(label, widgets::bold().fg(theme.text.into())),
                 Span::raw(" ".repeat(pad)),
-                Span::styled(
-                    keys,
-                    theme
-                        .fg(theme.accent)
-                        .bg(theme.surface.mix(theme.accent, 0.18).into()),
-                ),
+                Span::styled(keys, widgets::bold().fg(theme.sky.into())),
             ]);
             lines.push(selectable(theme, line, glow(i, selected), list.width));
         }
@@ -552,85 +564,68 @@ fn draw_palette(
 fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
     let news: &[(&str, &str)] = &[
         (
-            "Media keys",
-            "Play, pause and skip from your keyboard, headphones or the desktop's player widget.",
+            "Valley, a new theme",
+            "Moonlit cliffs drawn in characters, in the album's colours.",
         ),
         (
-            "Your keys, your theme",
-            "Run `ember config` for a settings file: the theme Ember opens with, and any key moved.",
+            "Huge titles, in Arabic too",
+            "Song names are set in a real typeface instead of pixel letters.",
         ),
         (
-            "Last.fm",
-            "Scrobble what you play with your own API account. See `ember lastfm`.",
+            "Lyrics word by word",
+            "The line being sung lights up as it goes. Focus sets it in huge type.",
         ),
         (
-            "One-line install",
-            "Ready-made downloads for macOS, Linux and Windows: no more building.",
+            "Pills, prompts and ruled lists",
+            "Every screen has a new look, and the top bar is clickable.",
         ),
     ];
     let width = 80.min(area.width);
-    let height = (news.len() as u16 * 3 + 12).min(area.height);
+    let rows = news.len() as u16 * 3 + headline::MIN_ROWS + 3;
+    let height = (rows + widgets::modal_chrome(rows + 6)).min(area.height);
     let inner = widgets::modal(
         frame,
+        app,
         theme,
         widgets::centered(area, width, height),
-        "Ember 1.1",
+        "New",
     );
     let [title, _, list, hint] = Layout::vertical([
-        Constraint::Length(4),
+        Constraint::Length(headline::MIN_ROWS),
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
-    .areas(widgets::inset(inner, 2, 1));
-    // The version in big letters, lit with the album's colours.
-    {
-        use tui_big_text::{BigText, PixelSize};
-        let text = "Ember 1.1";
-        let w = (text.len() as u16 * 4).min(title.width);
-        let at = widgets::centered(title, w, 4);
-        let big = BigText::builder()
-            .pixel_size(PixelSize::Quadrant)
-            .style(Style::new().fg(theme.text.into()))
-            .lines(vec![Line::from(text)])
-            .build();
-        frame.render_widget(big, at);
-        // A light that sweeps across the letters.
-        let sweep = (now.duration_since(app.started).as_secs_f32() * 0.5).fract();
-        let buf = frame.buffer_mut();
-        for x in at.left()..at.right() {
-            let across = f32::from(x - at.x) / f32::from(at.width.max(1));
-            let shine = (1.0 - ((across - sweep).abs() * 6.0)).max(0.0);
-            let colour = theme
-                .accent
-                .mix(theme.secondary, across)
-                .mix(theme.text, shine * 0.8);
-            for y in at.top()..at.bottom() {
-                buf[(x, y)].set_fg(colour.into());
-            }
-        }
-    }
+    .areas(inner);
+    // The version in huge type, with a light sweeping across it.
+    let sweep = (now.duration_since(app.started).as_secs_f32() * 0.4).fract() * 1.4 - 0.2;
+    let text = "Ember 2.0";
+    headline::draw(
+        frame,
+        title,
+        text,
+        headline::MIN_ROWS,
+        theme.surface,
+        |x, _| {
+            let shine = (1.0 - (x - sweep).abs() * 5.0).max(0.0);
+            theme.text.mix(theme.accent, shine * 0.8)
+        },
+    );
     let mut lines = Vec::new();
     for (name, about) in news {
-        lines.push(Line::from(vec![
-            Span::styled("◆ ", theme.fg(theme.accent)),
-            Span::styled(*name, widgets::bold().fg(theme.text.into())),
-        ]));
+        lines.push(widgets::hairline(theme, theme.surface, list.width));
+        lines.push(Line::styled(*name, widgets::bold().fg(theme.text.into())));
         lines.push(Line::styled(
-            format!(
-                "  {}",
-                widgets::fit(about, list.width.saturating_sub(2) as usize)
-            ),
-            theme.fg(theme.subtle),
+            widgets::fit(about, list.width as usize),
+            theme.fg(theme.sky),
         ));
-        lines.push(Line::default());
     }
     frame.render_widget(Paragraph::new(lines), list);
     hints(
         frame,
         theme,
         hint,
-        &[(":", "try the palette"), ("enter", "start listening")],
+        &[("v", "try Valley"), ("enter", "start listening")],
     );
 }
 
@@ -644,28 +639,28 @@ fn draw_themes(
     glow: &dyn Fn(usize, usize) -> f32,
 ) {
     // Three rows a theme, or two when the window is short.
-    let per = if area.height >= Look::ALL.len() as u16 * 3 + 4 {
+    let per = if area.height >= Look::ALL.len() as u16 * 3 + 12 {
         3
     } else {
         2
     };
-    let height = (Look::ALL.len() as u16 * per + 4).min(area.height);
-    let width = 50.min(area.width);
+    let height = (Look::ALL.len() as u16 * per + 12).min(area.height);
+    let width = 60.min(area.width);
     let at = Rect {
         x: area.right().saturating_sub(width + 2),
         y: area.y + area.height.saturating_sub(height) / 2,
         width,
         height,
     };
-    let inner = widgets::modal(frame, theme, at, "Theme");
+    let inner = widgets::modal(frame, app, theme, at, "Themes");
     let [list, hint] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
-    let mut lines = vec![Line::default()];
+    let mut lines = Vec::new();
     for (i, look) in Look::ALL.into_iter().enumerate() {
         let chosen = glow(i, selected);
         let marker = if look == app.look { "● " } else { "○ " };
         let name = Line::from(vec![
-            Span::styled(marker, theme.fg(theme.accent)),
-            Span::styled(format!("{}  ", i + 1), theme.fg(theme.muted)),
+            Span::styled(marker, theme.fg(theme.sky)),
+            Span::styled(format!("{}  ", i + 1), theme.fg(theme.sky)),
             Span::styled(look.name(), widgets::bold().fg(theme.text.into())),
         ]);
         let blurb = Line::from(Span::styled(
@@ -678,10 +673,13 @@ fn draw_themes(
         lines.push(selectable(theme, name, chosen, list.width));
         lines.push(selectable(theme, blurb, chosen, list.width));
         if per == 3 {
-            lines.push(Line::default());
+            lines.push(widgets::hairline(theme, theme.surface, list.width));
         }
     }
-    frame.render_widget(Paragraph::new(lines), list);
+    // In a short window, keep the chosen theme in view.
+    let below = (selected as u16 + 1) * per;
+    let skip = below.saturating_sub(list.height);
+    frame.render_widget(Paragraph::new(lines).scroll((skip, 0)), list);
     hints(
         frame,
         theme,

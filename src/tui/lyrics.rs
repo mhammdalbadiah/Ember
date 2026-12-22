@@ -39,6 +39,42 @@ impl Lyrics {
             n => Some(n - 1),
         }
     }
+
+    /// When each word of line `index` is sung. Lyrics only come timed by
+    /// the line, so this spreads a line's words over its time by length, at
+    /// no slower than an easy singing pace.
+    fn word_times(lines: &[(u32, String)], index: usize) -> impl Iterator<Item = u32> + '_ {
+        const PER_LETTER_MS: usize = 105;
+        const LINGER_MS: usize = 300;
+        let (start, text) = lines
+            .get(index)
+            .map_or((0, ""), |(at, text)| (*at, text.as_str()));
+        let letters = text.chars().count().max(1);
+        let until_next = lines
+            .get(index + 1)
+            .map_or(usize::MAX, |(next, _)| next.saturating_sub(start) as usize);
+        let length = (until_next / 10 * 9).min(letters * PER_LETTER_MS + LINGER_MS);
+        let mut before = 0;
+        text.split_whitespace().map(move |word| {
+            let at = start + (length * before / letters) as u32;
+            before += word.chars().count() + 1;
+            at
+        })
+    }
+
+    /// How many words of line `index` have been reached at `position_ms`.
+    pub fn words_sung(lines: &[(u32, String)], index: usize, position_ms: u32) -> usize {
+        Self::word_times(lines, index)
+            .take_while(|t| *t <= position_ms)
+            .count()
+    }
+
+    /// When the next word or line starts after `position_ms`.
+    pub fn next_change(lines: &[(u32, String)], position_ms: u32) -> Option<u32> {
+        let line = Self::current_line(lines, position_ms);
+        line.and_then(|i| Self::word_times(lines, i).find(|t| *t > position_ms))
+            .or_else(|| lines.iter().map(|(t, _)| *t).find(|t| *t > position_ms))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,6 +223,21 @@ fn parse_timestamp(tag: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_light_up_one_by_one() {
+        let lines = vec![
+            (1_000, "one two three".to_owned()),
+            (4_000, "four".to_owned()),
+        ];
+        assert_eq!(Lyrics::words_sung(&lines, 0, 1_000), 1);
+        assert_eq!(Lyrics::words_sung(&lines, 0, 3_900), 3);
+        let next = Lyrics::next_change(&lines, 1_000).unwrap();
+        assert!((1_001..4_000).contains(&next));
+        assert_eq!(Lyrics::words_sung(&lines, 0, next), 2);
+        assert_eq!(Lyrics::next_change(&lines, 3_900), Some(4_000));
+        assert_eq!(Lyrics::next_change(&lines, 9_000), None);
+    }
 
     #[test]
     fn parses_lrc() {

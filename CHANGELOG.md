@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.0.0 — 2026-12-21
+
+A new look, in the style of [badiah.dev](https://www.badiah.dev). The colours
+still come from the album cover.
+
+### New
+
+- **Valley, the ninth theme and the new default.** Moonlit cliffs drawn in
+  text characters, in the album's colours, that you fly through while the
+  song plays. If you've picked a theme before, Ember keeps it; press `t` then
+  `9` to try Valley. The home and sign-in screens use the same landscape.
+- **Huge titles in a real typeface.** Song names, greetings and pop-up
+  headings are set in Red Hat Display, and in Cairo for Arabic with joined
+  letters. They replace the pixel letters.
+- **Lyrics word by word.** The line being sung lights up as it goes. Lyrics
+  are timed by line, so the words are spread over it by length. Focus sets
+  the current line in huge type.
+- **A top bar you can click:** lyrics, up next, search, library, themes,
+  help and the device. Clicking the prompt at the bottom opens the command
+  palette.
+
+### Changed
+
+- Buttons are dark pills, white when active. Pop-ups have a white frame and a
+  prompt line, and lists are ruled with a white selected row.
+- Backdrops are richer in the album's colour and text is white. Flow and
+  Cassette have a faint texture of characters behind them.
+- Round pills and the finest letters are used in terminals that draw those
+  shapes themselves (such as Ghostty and kitty); others get square pills and
+  slightly coarser letters.
+- The home screen's landscape slows to a rest after a minute or two.
+
 ## 1.1.0 — 2026-12-19
 
 ### New

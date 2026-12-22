@@ -74,8 +74,9 @@ pub struct Cli {
         default_value = "auto"
     )]
     pub bars: tui::BarsSource,
-    /// Player theme for this run: flow, vinyl, wave or glass. Press t in
-    /// the player to pick one and keep it. Also read from EMBER_THEME.
+    /// Player theme for this run: valley, flow, vinyl, wave, glass,
+    /// cassette, aurora, focus or horizon. Press t in the player to pick
+    /// one and keep it. Also read from EMBER_THEME.
     #[arg(long, global = true, value_enum, env = "EMBER_THEME")]
     pub theme: Option<tui::Look>,
     /// Always play through the Spotify app, never through Ember itself.
