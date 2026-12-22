@@ -6,10 +6,10 @@
 
 **A fast, beautiful Spotify player for your terminal.**
 
-Album art in real pixels · lyrics that light up word by word · nine themes · written in Rust
+Album art in real pixels · synced lyrics (right to left too) · eight themes · written in Rust
 
 [![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml?query=branch%3Amain)
-![Version 1.1.0](https://img.shields.io/badge/version-2.0.0-00CED1)
+![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-00CED1)
 ![Fedora, macOS, Windows](https://img.shields.io/badge/runs%20on-Fedora%20·%20macOS%20·%20Windows-555)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust)
 ![License: MIT](https://img.shields.io/badge/license-MIT-555)
@@ -18,70 +18,52 @@ Album art in real pixels · lyrics that light up word by word · nine themes · 
 
 <br>
 
-<img src="docs/v2/valley.jpg" alt="Ember 2.0 in the Valley theme: moonlit cliffs drawn in text characters in the album's blue, the cover in a white frame, the song title in huge white letters, lyrics on the left and pill buttons along the top and bottom">
+<img src="docs/screenshot-starboy.jpg" alt="Ember playing Starboy by The Weeknd and Daft Punk: the album cover in full colour on the left, the song title in big pixel letters, and synced lyrics on the right with the current line highlighted in the album's red">
 
-<sub><i>Valley, the new default theme. The whole landscape is drawn in characters, in the album's own colours.</i></sub>
+<sub><i>Starboy, with the accent colour taken from the cover and the current lyric lit up. On macOS.</i></sub>
 
 <br><br>
 
-<img src="docs/v2/colours.jpg" alt="The same theme with four songs: blue, orange, purple and gold, each taken from the album cover">
+<img src="docs/screenshot-fairuz.jpg" alt="Ember playing Fayek Ya Hawa by Fairuz in the Glass theme: frosted panels in the album's warm beige, the cover on the left and Arabic lyrics on the right, read right to left with joined letters">
 
-<sub><i>Same theme, four songs. The colours always come from the cover.</i></sub>
+<sub><i>Fairuz in the Glass theme. Arabic lyrics read right to left with joined letters, even where the terminal doesn't do it.</i></sub>
 
 </div>
 
 <br>
 
 > [!NOTE]
-> **Ember 2.0 is here:** a new look inspired by [badiah.dev](https://www.badiah.dev),
-> the **Valley** theme, song titles in huge type (Arabic too) and lyrics that
-> light up word by word. See [what's new](CHANGELOG.md).
+> **Ember 1.0 is here:** a command palette (`:`), the new **Horizon** theme,
+> a redesigned help screen and `ember doctor`. See [what's new](CHANGELOG.md).
 
 ## Highlights
 
 | | |
 |---|---|
 | 🖼️ **Album art in the terminal** | Real pixels in kitty, WezTerm, Ghostty, foot, Konsole, iTerm2 and Windows Terminal (kitty, sixel or iTerm2 protocols); crisp half blocks everywhere else. |
-| 🎨 **Colours that follow the music** | The accent is taken from the cover (k-means clustering) and glides to the next one over a second and a half while the cover cross-fades. The landscape, the lists and the buttons all follow it. Grey covers keep Ember's teal (`#00CED1`). |
-| 🅰️ **Huge titles** | Song names, greetings and pop-up headings are set in a real typeface, drawn with block characters. Arabic too, with joined letters. |
-| 🎤 **Lyrics word by word** | From [LRCLIB](https://lrclib.net). The line being sung lights up as it goes, and the lines around it fade out. (LRCLIB times whole lines; Ember spreads the words across each one, so they're close, not exact.) Plain lyrics scroll with the song. |
+| 🎨 **Colours that follow the music** | The accent is taken from the cover (k-means clustering) and glides to the next one over a second and a half while the cover cross-fades. Grey covers keep Ember's teal (`#00CED1`). |
+| 🎤 **Synced lyrics** | From [LRCLIB](https://lrclib.net), highlighted line by line and fading out around the current line. Plain lyrics scroll with the song. |
 | 🌍 **Arabic, Persian and Hebrew** | Lyrics read right to left with joined letters, even in terminals that don't do this themselves (Ghostty, kitty). |
-| 🪄 **Nine themes** | Valley, Flow, Vinyl, Wave, Glass, Cassette, Aurora, Focus and Horizon, each with its own layout. Press `t`. See [Themes](#themes). |
+| 🪄 **Eight themes** | Horizon, Flow, Vinyl, Wave, Glass, Cassette, Aurora and Focus, each with its own layout. Press `t`. See [Themes](#themes). |
 | ⌨️ **Command palette** | Press `:` (or `ctrl+k`) and type a few letters: "vin" for Vinyl, "sleep" for the timer, "like", "next". Every action is one search away, with its key beside it. |
 | ⚡ **Instant skips** | The next song (and its cover, colour and lyrics) is loaded ahead of time, so `n` and `p` change the screen the moment you press them. |
-| 🧈 **Smooth** | Every frame is one synchronized update, so nothing tears. Lyrics glide, toasts fade, and in the still themes nothing is drawn between changes, so Ember uses next to no CPU while a song plays. |
-| ♥ **Like, sleep timer, mouse** | `f` adds the song to Liked Songs, `z` pauses after 15 to 90 minutes or at the end of the song, and the top bar, buttons, heart and volume bar are clickable. Drag the progress bar to scrub. |
+| 🧈 **Smooth** | Every frame is one synchronized update, so nothing tears. Lyrics glide, toasts fade, and nothing is drawn between changes, so Ember stays near zero CPU while a song plays. |
+| ♥ **Like, sleep timer, mouse** | `f` adds the song to Liked Songs, `z` pauses after 15 to 90 minutes or at the end of the song, and the buttons, heart and volume bar are clickable. Drag the progress bar to scrub. |
 | 🔎 **Search, playlists, queue, devices** | In pop-ups, all from the keyboard. |
 | 🪟 **Fits any pane** | In a small window (a tmux split, a corner of the screen) Ember shows a compact player: the song, the heart and the bar. |
 | 🎮 **Discord status** | Your profile shows *Listening to Ember* with the song and cover. See [Discord](#show-what-you-play-on-discord). |
-| 🎛️ **Media keys** | The song in GNOME/KDE's media widget (MPRIS) and macOS Now Playing; play/pause, next and previous keys work in the background. See [Media keys](#media-keys-and-your-desktops-player-widget). |
-| ⚙️ **Your keys, your theme** | An optional `config.toml` sets the theme Ember opens with and moves any key. See [Settings](#settings-configtoml). |
-| 📻 **Last.fm** | Scrobbles what you play with your own API account (off until you set it up). See [Last.fm](#scrobble-to-lastfm). |
-| 📦 **Ready-made downloads** | One line installs Ember on macOS, Linux and Windows, no building. See [Quick install](#quick-install-ready-made-download). |
 | 🧰 **Scriptable** | `ember next`, `ember play daft punk`, `ember status --json` and friends work without opening the player. |
 
 <details>
-<summary><b>More screenshots</b>: home, Focus, Vinyl, library, command palette</summary>
+<summary><b>More screenshots</b>: Horizon, Wave and Glass</summary>
 
 <br>
 
-![The home screen: a huge greeting, the ways to start and the glowing coal, over a teal valley](docs/v2/home.jpg)
+![Ember 1.0 in the Horizon theme: the cover in front of a striped sun in the album's colours, the song on a neon grid floor, synced lyrics on the right](docs/screenshot-horizon.png)
 
-![Focus: the line being sung in huge white type](docs/v2/focus.jpg)
+![Ember on Fedora in the Wave theme: the cover and song side by side, synced lyrics, and bars that move with the music](docs/screenshot-wave.png)
 
-![Focus with Arabic lyrics: right to left, with joined letters](docs/v2/arabic.jpg)
-
-![Vinyl: the album on a turning record](docs/v2/vinyl.jpg)
-
-![The library in a white-framed window](docs/v2/library.jpg)
-
-![The command palette, opened from the prompt at the bottom](docs/v2/palette.jpg)
-
-**Before and after** (1.1 and 2.0, each with its default theme):
-
-![Ember 1.1 on the left and 2.0 on the right: the player and the search window](docs/v2/before-after.jpg)
-
-<sub><i>The songs, lyrics and covers in these pictures are made up.</i></sub>
+![Ember on Fedora in the Glass theme: the cover on the left, synced lyrics on the right, frosted panels in the album's teal](docs/screenshot-glass.png)
 
 </details>
 
@@ -112,42 +94,9 @@ Press `d` to move playback to your phone, a speaker, the Spotify app or
 Ember. To never play through Ember itself, start it with `ember --app` (or
 set `EMBER_SPEAKER=off`).
 
-## Quick install (ready-made download)
-
-The fastest way: one line downloads Ember, ready to run, into
-`~/.cargo/bin` (on Windows `%USERPROFILE%\.cargo\bin`) and adds it to your
-`PATH`. Nothing to build, about 20 MB, under a minute. You still need
-**Spotify Premium**.
-
-**macOS and Fedora** (zsh, bash, fish and Nushell alike):
-
-```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/mhammdalbadiah/Ember/releases/latest/download/ember-installer.sh | sh
-```
-
-**Windows** (PowerShell, in Terminal):
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/mhammdalbadiah/Ember/releases/latest/download/ember-installer.ps1 | iex"
-```
-
-Then open a new terminal window and run `ember`. Get the Spotify app too
-(Step 5 for [Windows](#windows), [macOS](#macos) or [Fedora](#fedora)
-below), since Ember uses it to play music on many accounts.
-
-- Builds are made for Apple Silicon and Intel Macs, Linux on x86-64 and
-  ARM (glibc 2.35 or newer: Fedora 36+, Ubuntu 22.04+) and 64-bit Windows.
-  They're also on the [Releases page](https://github.com/mhammdalbadiah/Ember/releases)
-  as plain archives, with checksums.
-- Running the same line again updates Ember.
-- On Nushell, `~/.cargo/bin` may not be on your `PATH` yet; see the
-  Nushell note under [macOS](#macos) or [Fedora](#fedora).
-- Prefer to build it yourself, or want the newest code before a release?
-  Follow the steps below.
-
 ## Install (step by step)
 
-This builds Ember from its code on your computer. New to the terminal? No problem. You'll copy a few lines into a terminal
+New to the terminal? No problem. You'll copy a few lines into a terminal
 window and press Enter. It takes about 15 to 30 minutes, mostly waiting
 while things download. You only do this once.
 
@@ -404,9 +353,8 @@ the ID with the `EMBER_SPOTIFY_CLIENT_ID` environment variable.)
 
 ## Update
 
-Installed with the [quick install](#quick-install-ready-made-download)? Run
-that line again. Built it yourself? Run the same command as in Step 4
-(works on every system):
+To get the newest Ember, open the terminal and run the same command as in
+Step 4 (works on every system):
 
 ```sh
 cargo install --git https://github.com/mhammdalbadiah/Ember --branch main --locked --force
@@ -448,7 +396,7 @@ are kept.
 | `d` | choose the device |
 | `tab` | switch between lyrics and up next |
 | `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
-| mouse | click the top bar, buttons, ♥, volume bar or the prompt at the bottom; drag the progress bar |
+| mouse | click the buttons, ♥ or volume bar; drag the progress bar |
 | `:` or `ctrl+k` | command palette: type to find any action, `enter` runs it |
 | `?` | all keys, grouped |
 | `q` | quit (the music keeps playing in Spotify) |
@@ -460,21 +408,16 @@ right-to-left text to the terminal (Konsole is detected automatically).
 
 ## Themes
 
-![All nine themes with the same song: Valley, Flow, Vinyl, Wave, Glass, Cassette, Aurora, Focus and Horizon](docs/v2/themes.jpg)
+![The four themes: Flow, Vinyl, Wave and Glass](docs/themes.png)
 
-Press `t`, move with `↑` `↓` (or `1`–`9`) to preview, `enter` to keep the
+*Flow, Vinyl, Wave and Glass, here drawn with half blocks. In Ghostty and
+kitty the covers and the record are real pixels.*
+
+Press `t`, move with `↑` `↓` (or `1`–`8`) to preview, `enter` to keep the
 theme or `esc` to go back. Ember remembers your choice. The colours always
 come from the album art, whichever theme you pick.
 
 <img src="docs/vinyl.png" width="240" align="right" alt="The record in Vinyl, at full resolution">
-
-**Valley** is the theme Ember starts with (your own pick is kept if you
-already have one). Cliffs, a moon and stars are drawn in plain text
-characters, and you fly slowly through them while the song plays; pause and
-it glides to a stop. The cover hangs in a white frame, the title is as big
-as fits, and the lyrics run down the left. It redraws the whole window 12
-times a second, about 7 % of one CPU core in a 150×46 window here. Flow,
-Glass and Focus are lighter.
 
 **Vinyl** in Ghostty and kitty is drawn at your screen's own resolution
 (sharp on Retina), and the label turns at 24 frames a second, one slow turn
@@ -492,15 +435,15 @@ faster, as on a real deck.
 **Aurora** moves on the song's clock: the curtains drift while it plays
 and hold still when you pause.
 
-**Horizon** is a sunset: a sun in the album's two colours
+**Horizon** is Ember 1.0's showpiece: a sun in the album's two colours
 sits on the horizon behind the cover, its lower half cut by drifting
 stripes, and a neon grid floor rolls towards you on the song's clock (it
 stops when you pause and jumps when you seek). The song sits on the floor
 and the lyrics run down the right. The floor is drawn in half rows, so the
 grid lines stay thin in every terminal.
 
-**Focus** is for reading along: the line being sung in huge type in the
-middle, the lines before and after it small and dim, the song at the top.
+**Focus** is for reading along: the song on one line at the top, the
+lyrics big and spaced out in the middle, the bar and buttons at the bottom.
 
 **Wave**'s bars move like [cava](https://github.com/karlstav/cava): they
 jump up fast, fall back with gravity, and sink slowly to rest when you
@@ -545,81 +488,6 @@ Good to know, per system:
 - Pausing clears the status, like Spotify's own. A web-browser Discord
   can't be reached by any app, so use the desktop app.
 
-## Settings (config.toml)
-
-Ember needs no settings file, but one lets you pick the theme it opens
-with and change its keys. Make it with:
-
-```sh
-ember config          # makes it (every line commented out) and shows where it is
-ember config --edit   # opens it in $VISUAL / $EDITOR
-```
-
-It lives in `~/.config/ember/config.toml` on Fedora and macOS and in
-`%APPDATA%\Ember\config.toml` on Windows (`EMBER_CONFIG` points elsewhere).
-Changes apply the next time Ember opens. For example:
-
-```toml
-theme = "vinyl"            # the theme Ember opens with
-
-[keys]
-next     = "j"             # one key...
-previous = ["k", "left"]   # ...or several
-volume_up   = "ctrl+up"
-volume_down = "ctrl+down"
-```
-
-- Keys: a letter (`"j"`, or `"J"` for shift+j), `space`, `tab`, `enter`,
-  `esc`, `backspace`, arrows (`left`, `right`, `up`, `down`), `home`, `end`,
-  `pageup`, `pagedown`, `f1` to `f12`, with `ctrl+`, `alt+` or `shift+` in
-  front. Every action's name is in the file `ember config` makes.
-- A key you move stops doing its old job unless another action takes it.
-  The help screen (`?`) and the palette show your keys.
-- A mistake never stops Ember: the bad line is skipped, the player shows
-  what was wrong, and `ember doctor` lists it with the line number.
-- `--theme` on the command line still wins for one run.
-
-## Media keys and your desktop's player widget
-
-While Ember plays, the song shows in your system's media controls, and the
-play/pause, next and previous keys (keyboard, headphones, AirPods) work
-even when the terminal is in the background.
-
-- **Fedora / Linux**: Ember is an MPRIS player, so the song is in GNOME's
-  and KDE's media widget and `playerctl play-pause` controls it. When the
-  Spotify app on this computer is what plays, it's already in the widget,
-  so Ember stays out of it rather than show the song twice.
-- **macOS**: the song, cover and time are in Control Center's Now Playing
-  and on the lock screen, and the media keys reach Ember.
-- **Windows**: not yet. When the Spotify app plays, it handles the keys.
-
-Turn it off with `media_controls = false` in `config.toml`.
-
-## Scrobble to Last.fm
-
-Ember can add what you play to your Last.fm profile. It's off until you set
-it up, and it uses your own Last.fm API account, so nobody else's limits
-apply:
-
-1. Make an API account at <https://www.last.fm/api/account/create> (any
-   name, such as "Ember"; leave the callback URL empty).
-2. Put its key and secret in `config.toml` (`ember config --edit`):
-
-   ```toml
-   [lastfm]
-   api_key    = "your API key"
-   api_secret = "your shared secret"
-   ```
-
-3. Run `ember lastfm login` and click **Yes, allow access** in the browser.
-
-From then on Ember shows the song as *now playing* on your profile and
-scrobbles it once you've heard half of it (or four minutes, for long
-songs), the way Last.fm counts. Songs under 30 seconds don't count.
-Scrobbles made offline are kept and sent later. `ember lastfm` says whether
-it's on, `ember lastfm logout` signs out, and `enabled = false` under
-`[lastfm]` pauses it.
-
 ## Terminals
 
 | Terminal | Covers | Notes |
@@ -652,9 +520,7 @@ ember like | unlike     # the song playing now
 ember devices
 ember login | logout
 ember discord [on|off]  # the song on your Discord profile (on by default)
-ember config [--edit]   # the settings file: theme, keys, media keys, Last.fm
-ember lastfm [login|logout]  # scrobble to Last.fm
-ember doctor            # check sign-in, Spotify, covers, sound, Discord, settings
+ember doctor            # check sign-in, Spotify, covers, sound and Discord
 ```
 
 These make good keyboard shortcuts, for example in GNOME Settings, Keyboard,
@@ -766,12 +632,9 @@ The second line removes your sign-in, client ID and settings too.
 src/
   main.rs            entry point: logging, panic hook, command line
   cli.rs             clap commands; one-shot commands use the Web API directly
-  config.rs          defaults and platform paths
-  settings.rs        the optional config.toml (theme, keys, media keys, Last.fm)
+  config.rs          defaults and platform paths (no config file needed)
   logging.rs         log file + panic logging (never the terminal)
   presence.rs        Discord status over the local Discord socket (own thread)
-  media_controls/    system media controls: MPRIS (Linux, zbus) and Now Playing (macOS)
-  lastfm.rs          Last.fm scrobbling: when a listen counts, signing, offline queue
   auth/              browser sign-in: OAuth 2.0 authorization code + PKCE
   engine/            background engine (own Tokio runtime and thread)
     mod.rs           Command/Event API between the player and the engine
@@ -788,19 +651,15 @@ src/
     app.rs           state and input handling; returns effects, does no I/O
     playback.rs      position extrapolation and smoothing
     media.rs         cover download/decode/encode and lyrics, off the UI task
-    look.rs          the nine themes and the saved choice
+    look.rs          the eight themes and the saved choice
     actions.rs       every player action: the command palette and help screen
-    bindings.rs      keys moved in config.toml
-    world.rs         Valley's landscape, drawn in characters
-    headline.rs      huge titles: real fonts drawn with block characters
     art.rs           theme pictures: the record, Flow's neighbours, Glass's blur, Wave's bars
     kitty.rs         small compressed kitty images for animated art (Ghostty, kitty)
     bidi.rs          right-to-left layout and Arabic letter joining
     palette.rs       k-means accent colour from the cover
     lyrics.rs        LRCLIB client and LRC parser
     theme.rs color.rs  theme derived from the accent, colour maths
-    view/            drawing: player, Valley and home, sign-in, pop-ups, logo
-assets/fonts/        the headline fonts, cut down to the letters needed
+    view/            drawing: player, sign-in, pop-ups, logo
 tests/               sign-in flow end to end; Web API client against a fake server
 ```
 
@@ -840,9 +699,3 @@ cargo fmt
 
 Debug builds read `EMBER_DEV_API_BASE` and `EMBER_DEV_LRCLIB_BASE` to talk to
 local mocks of the Spotify Web API and LRCLIB, for UI work without an account.
-
-## Credits
-
-The headlines are set in [Red Hat Display](https://github.com/RedHatOfficial/RedHatFont)
-and [Cairo](https://github.com/Gue3bara/Cairo) (Arabic), both under the
-[SIL Open Font License](assets/fonts/OFL-RedHatDisplay.txt).
