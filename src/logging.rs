@@ -60,6 +60,10 @@ pub fn init(log_dir: &Path, fresh: bool) -> Option<PathBuf> {
 /// mouse capture and bracketed paste on) and prints a short message that
 /// says where the details are, instead of Rust's raw dump. Set
 /// `RUST_BACKTRACE=1` to get the full dump as well.
+/// The thread the player runs on when it isn't the main one (on macOS,
+/// where the main thread runs the system's event loop for the media keys).
+pub const PLAYER_THREAD: &str = "ember-player";
+
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -67,7 +71,7 @@ pub fn install_panic_hook() {
         let name = thread.name().unwrap_or("unnamed");
         let backtrace = std::backtrace::Backtrace::force_capture();
         log::error!("panic in thread '{name}': {info}\n{backtrace}");
-        if name != "main" {
+        if name != "main" && name != PLAYER_THREAD {
             return;
         }
         let _ = crossterm::execute!(

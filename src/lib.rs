@@ -6,14 +6,20 @@
 //! - [`spotify`]: Spotify helpers with no librespot dependency
 //! - [`tui`]: the terminal player
 //! - [`presence`]: the song on the Discord profile
+//! - [`media_controls`]: the system's media controls and media keys
+//! - [`lastfm`]: Last.fm scrobbling
 //! - [`cli`]: one-shot commands such as `ember next`
-//! - [`config`], [`logging`]: defaults, paths and log files
+//! - [`config`], [`settings`], [`logging`]: defaults, paths, `config.toml`
+//!   and log files
 
 pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod engine;
+pub mod lastfm;
 pub mod logging;
+pub mod media_controls;
 pub mod presence;
+pub mod settings;
 pub mod spotify;
 pub mod tui;

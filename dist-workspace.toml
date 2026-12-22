@@ -1,0 +1,31 @@
+[workspace]
+members = ["cargo:."]
+
+# Prebuilt downloads for every release, made by dist (https://opensource.axo.dev/cargo-dist/).
+# Publishing a release on GitHub (Releases > Draft a new release > a new
+# tag such as v1.1.0 > Publish) builds them and adds them to that release.
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell", "powershell"]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
+# The release is made on GitHub's Releases page; dist adds the files to it.
+create-release = false
+install-path = "CARGO_HOME"
+install-updater = false
+pr-run-mode = "skip"
+
+[dist.github-custom-runners]
+aarch64-unknown-linux-gnu = "ubuntu-22.04-arm"
+x86_64-unknown-linux-gnu = "ubuntu-22.04"
+
+# Ember's own speaker plays through ALSA on Linux.
+[dist.dependencies.apt]
+libasound2-dev = "*"
+pkg-config = "*"

@@ -1,13 +1,16 @@
 //! Application configuration.
 //!
-//! Ember needs no config file: everything has a sensible default. The only
-//! optional knob is a custom Spotify client ID. It can be entered on the
-//! sign-in screen (saved to `client_id` in the data folder) or set with the
-//! `EMBER_SPOTIFY_CLIENT_ID` environment variable, which wins.
+//! Ember needs no config file: everything has a sensible default. A custom
+//! Spotify client ID can be entered on the sign-in screen (saved to
+//! `client_id` in the data folder) or set with the `EMBER_SPOTIFY_CLIENT_ID`
+//! environment variable, which wins. The optional `config.toml` (theme,
+//! keys, media controls, Last.fm) is read by [`crate::settings`].
 
 use std::path::PathBuf;
 
 use directories::ProjectDirs;
+
+use crate::settings::{self, Settings};
 
 /// The client ID Ember signs in with when none is configured.
 ///
@@ -144,6 +147,16 @@ impl AppPaths {
         self.data_dir.join("welcomed")
     }
 
+    /// The Last.fm sign-in from `ember lastfm login`.
+    pub fn lastfm_file(&self) -> PathBuf {
+        self.data_dir.join("lastfm.json")
+    }
+
+    /// Scrobbles that couldn't be sent yet.
+    pub fn lastfm_queue_file(&self) -> PathBuf {
+        self.data_dir.join("lastfm-queue.json")
+    }
+
     pub fn discord_file(&self) -> PathBuf {
         self.data_dir.join("discord")
     }
@@ -167,6 +180,12 @@ pub struct AppConfig {
     /// The Discord application to show the playing song with, if any. Off
     /// with `--no-discord`, `EMBER_DISCORD=off` or `ember discord off`.
     pub discord_app_id: Option<String>,
+    /// Where `config.toml` is (it may not exist).
+    pub settings_file: PathBuf,
+    /// What `config.toml` says.
+    pub settings: Settings,
+    /// Why `config.toml` couldn't be used, if it couldn't.
+    pub settings_problem: Option<String>,
 }
 
 impl AppConfig {
@@ -175,7 +194,7 @@ impl AppConfig {
         let paths = AppPaths::resolve();
         let saved = std::fs::read_to_string(paths.client_id_file()).ok();
         let saved_discord = std::fs::read_to_string(paths.discord_file()).ok();
-        Self::from_lookup(
+        let mut config = Self::from_lookup(
             |key| {
                 let env = std::env::var(key).ok().filter(|v| !v.trim().is_empty());
                 match key {
@@ -185,7 +204,11 @@ impl AppConfig {
                 }
             },
             paths,
-        )
+        );
+        let (settings, problem) = Settings::load(&config.settings_file);
+        config.settings = settings;
+        config.settings_problem = problem;
+        config
     }
 
     /// Build the configuration from any key lookup. Used by `load` and by tests.
@@ -207,6 +230,9 @@ impl AppConfig {
             paths,
             speaker: !lookup(SPEAKER_ENV).is_some_and(|v| is_off(&v)),
             discord_app_id: discord_app_id(lookup(DISCORD_ENV).as_deref()),
+            settings_file: settings::config_file(lookup(settings::CONFIG_ENV)),
+            settings: Settings::default(),
+            settings_problem: None,
         }
     }
 

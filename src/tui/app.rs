@@ -19,6 +19,7 @@ use ratatui_image::protocol::Protocol;
 
 use super::{
     actions::{self, Action},
+    bindings,
     color::Rgb,
     input::Input,
     keymap,
@@ -302,6 +303,10 @@ pub enum Control {
     Repeat,
     /// The volume bar: the x where it starts.
     Volume,
+    /// The lyrics or the queue.
+    Panel(Panel),
+    /// Whatever this key does.
+    Key(KeyCode),
 }
 
 /// The cover on screen and its terminal encoding.
@@ -712,7 +717,8 @@ impl App {
         }
         if let (Lyrics::Synced(lines), Panel::Lyrics) = (&self.lyrics, self.panel) {
             let lead = position.saturating_add(LYRIC_LEAD_MS);
-            if let Some((at, _)) = lines.iter().find(|(t, _)| *t > lead) {
+            // The next line, or the next word of this one.
+            if let Some(at) = Lyrics::next_change(lines, lead) {
                 wait = wait.min(at - lead);
             }
         }
@@ -730,7 +736,8 @@ impl App {
                 && (self.playback.is_moving() || !self.bars.at_rest()))
                 || (matches!(self.look, Look::Aurora | Look::Horizon)
                     && self.playback.is_playing())
-                || (self.look == Look::Cassette && self.spin.is_moving(now))
+                || (matches!(self.look, Look::Cassette | Look::Valley)
+                    && self.spin.is_moving(now))
                 || (self.look == Look::Vinyl
                     && self.spin.is_moving(now)
                     && self.logo_animated
@@ -1277,7 +1284,10 @@ impl App {
         if self.overlay.is_some() {
             self.on_overlay_key(key, now);
         } else if self.in_player() {
-            self.on_player_key(key, now);
+            // Keys changed in config.toml become the player's own keys.
+            if let Some(key) = bindings::current().translate(key) {
+                self.on_player_key(key, now);
+            }
         } else {
             self.on_sign_in_key(key);
         }
@@ -1451,7 +1461,7 @@ impl App {
                     *selected = step(*selected, Look::ALL.len(), up);
                     self.look = Look::ALL[*selected];
                     self.fade_in = Some((now, LOOK_FADE));
-                } else if let KeyCode::Char(c @ '1'..='8') = key.code {
+                } else if let KeyCode::Char(c @ '1'..='9') = key.code {
                     *selected = usize::from(c as u8 - b'1');
                     if self.look != Look::ALL[*selected] {
                         self.look = Look::ALL[*selected];
@@ -1467,7 +1477,10 @@ impl App {
                 }
             }
             Overlay::Help | Overlay::Welcome => {
-                if key.code == KeyCode::Char(':') {
+                if key.code == KeyCode::Char('v') && *overlay == Overlay::Welcome {
+                    self.close_overlay(now);
+                    self.run_action(Action::Theme(Look::Valley), now);
+                } else if key.code == KeyCode::Char(':') {
                     self.close_overlay(now);
                     self.open_palette();
                 } else if matches!(key.code, KeyCode::Char('?' | 'q') | KeyCode::Enter) {
@@ -1660,6 +1673,61 @@ impl App {
         self.effects.push(Effect::Engine(command));
     }
 
+    /// A press in the system's media controls or a media key.
+    pub fn on_media_control(&mut self, control: crate::media_controls::Control, now: Instant) {
+        use crate::media_controls::Control as C;
+        if !self.is_connected() {
+            return;
+        }
+        let playing = matches!(
+            self.playback.status,
+            PlayStatus::Playing | PlayStatus::Loading
+        );
+        match control {
+            C::Toggle => self.play_pause(now),
+            C::Play if !playing => self.play_pause(now),
+            C::Pause | C::Stop if playing => {
+                self.playback.toggle_optimistic(now);
+                self.command(Command::Pause);
+            }
+            C::Play | C::Pause | C::Stop => {}
+            C::Next => self.skip_next(now),
+            C::Previous => self.skip_previous(now),
+            C::SeekBy(ms) => self.seek_by(ms, now),
+            C::SetPosition(ms) => {
+                if self.playback.track.is_some() {
+                    let ms = self.playback.seek(i64::from(ms), now);
+                    self.command(Command::Seek(ms));
+                }
+            }
+            C::SetVolume(level) => {
+                self.muted_volume = None;
+                self.set_volume((level.clamp(0.0, 1.0) * 100.0).round() as u8);
+            }
+            C::SetShuffle(on) => {
+                self.playback.shuffle = on;
+                self.command(Command::SetShuffle(on));
+            }
+            C::SetRepeat(mode) => {
+                self.playback.repeat = mode;
+                self.command(Command::SetRepeat(mode));
+            }
+            C::OpenUri(uri) => match SpotifyLink::parse(&uri) {
+                Ok(link) => {
+                    self.playback.status = PlayStatus::Loading;
+                    self.command(Command::PlayLink(link));
+                }
+                Err(_) => self.error(format!("Not a Spotify link: {uri}"), now),
+            },
+        }
+    }
+
+    /// Something the person should fix (config.toml, Last.fm), shown as
+    /// an error toast.
+    pub fn problem(&mut self, text: String, now: Instant) {
+        self.error(text, now);
+    }
+
     fn play_pause(&mut self, now: Instant) {
         if self.is_connected() {
             self.playback.toggle_optimistic(now);
@@ -1760,6 +1828,12 @@ impl App {
                 self.muted_volume = None;
                 self.set_volume(percent);
             }
+            Control::Panel(panel) => {
+                if self.panel != panel {
+                    self.toggle_panel(now);
+                }
+            }
+            Control::Key(code) => self.on_player_key(KeyEvent::from(code), now),
         }
     }
 
@@ -1997,11 +2071,15 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
         // The reels: smooth, and only the window changes.
         Duration::from_millis(33)
     } else if matches!(app.overlay, Some(Overlay::Welcome)) {
-        // The light sweeping across "Ember 1.0".
+        // The light sweeping across the version.
         Duration::from_millis(33)
     } else if playing && app.look == Look::Horizon {
         // The grid rolls towards you: smooth, at 30 frames a second.
         Duration::from_millis(33)
+    } else if app.look == Look::Valley && app.in_player() && app.spin.is_moving(now) {
+        // The valley goes by slowly, a whole screen of characters at a
+        // time: 12 frames a second look right and stay light.
+        Duration::from_millis(83)
     } else if playing && app.look == Look::Aurora {
         // The sky drifts slowly; 15 frames a second is plenty.
         Duration::from_millis(66)
@@ -2213,9 +2291,9 @@ mod tests {
     #[test]
     fn theme_picker_previews_keeps_and_cancels() {
         let mut app = connected();
+        app.look = Look::Flow;
         playing(&mut app, "spotify:track:a");
         app.take_effects();
-        assert_eq!(app.look, Look::Flow);
 
         press(&mut app, KeyCode::Char('t'));
         press(&mut app, KeyCode::Down);
@@ -2604,6 +2682,8 @@ mod tests {
         app.hits.controls = vec![
             (Rect::new(0, 0, 4, 1), Control::PlayPause),
             (Rect::new(10, 0, 10, 1), Control::Volume),
+            (Rect::new(30, 0, 6, 1), Control::Panel(Panel::Queue)),
+            (Rect::new(40, 0, 6, 1), Control::Key(KeyCode::Char('/'))),
         ];
         let click = |column| {
             TermEvent::Mouse(MouseEvent {
@@ -2617,6 +2697,12 @@ mod tests {
         assert_eq!(app.playback.status, PlayStatus::Paused);
         app.on_terminal(click(16), Instant::now());
         assert_eq!(app.playback.volume, 70);
+        // The navigation: clicking where you already are changes nothing.
+        app.on_terminal(click(32), Instant::now());
+        app.on_terminal(click(32), Instant::now());
+        assert_eq!(app.panel, Panel::Queue);
+        app.on_terminal(click(42), Instant::now());
+        assert!(matches!(app.overlay, Some(Overlay::Search(_))));
     }
 
     #[test]
