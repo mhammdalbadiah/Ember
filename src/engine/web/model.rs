@@ -28,6 +28,13 @@ impl User {
     }
 }
 
+/// The playlist, album or other list the current item plays from.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlayContext {
+    #[serde(default)]
+    pub uri: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlayerState {
     #[serde(default)]
@@ -39,6 +46,9 @@ pub struct PlayerState {
     /// `None` during ads, or for content Ember can't describe.
     #[serde(default)]
     pub item: Option<Item>,
+    /// `None` for a song played on its own.
+    #[serde(default)]
+    pub context: Option<PlayContext>,
     #[serde(default)]
     pub shuffle_state: bool,
     #[serde(default)]

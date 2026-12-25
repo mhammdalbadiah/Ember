@@ -81,6 +81,8 @@ pub enum PlayTarget {
     Resume,
     /// An album, playlist, artist or Liked Songs.
     Context(String),
+    /// The same, asking Spotify to start with its first song.
+    ContextStart(String),
     Tracks(Vec<String>),
 }
 
@@ -179,11 +181,23 @@ impl Api {
         let body = match target {
             PlayTarget::Resume => None,
             PlayTarget::Context(uri) => Some(json!({ "context_uri": uri })),
+            PlayTarget::ContextStart(uri) => {
+                Some(json!({ "context_uri": uri, "offset": { "position": 0 } }))
+            }
             PlayTarget::Tracks(uris) => Some(json!({ "uris": uris })),
         };
-        self.send(Method::PUT, &with_device("/me/player/play", device), body)
-            .await
-            .map(drop)
+        let path = with_device("/me/player/play", device);
+        let result = self.send(Method::PUT, &path, body).await;
+        match (target, result) {
+            // Some lists, such as an artist's songs, don't take a starting
+            // place. Playing them afresh is the closest there is.
+            (PlayTarget::ContextStart(uri), Err(ApiError::Http { status, message })) => {
+                log::info!("no starting place for {uri} (HTTP {status}: {message})");
+                let body = json!({ "context_uri": uri });
+                self.send(Method::PUT, &path, Some(body)).await.map(drop)
+            }
+            (_, result) => result.map(drop),
+        }
     }
 
     pub async fn pause(&self, device: Option<&str>) -> Result<(), ApiError> {

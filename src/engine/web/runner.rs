@@ -188,6 +188,8 @@ enum Internal {
 #[derive(Debug, Default)]
 struct Snapshot {
     track_uri: Option<String>,
+    /// The list it plays from, if any.
+    context_uri: Option<String>,
     is_playing: bool,
     volume: Option<u8>,
     device_id: Option<String>,
@@ -490,17 +492,10 @@ impl Engine {
                     self.start_playing(PlayTarget::Context(uri));
                 }
             }
+            Command::PlayFromStart => self.play_from_start(),
             Command::PlayLink(link) => self.start_playing(play_target(&link.uri())),
             Command::PlayUri(uri) => self.start_playing(play_target(&uri)),
-            Command::Seek(ms) => {
-                let now = Instant::now();
-                self.hold_position_until = Some(now + OPTIMISTIC_HOLD);
-                if self.local(SpeakerCommand::Seek(ms), CONFIRM_DELAY) {
-                    self.seek.clear();
-                } else if let Some(ms) = self.seek.offer(ms, now) {
-                    self.perform(Action::Seek(ms));
-                }
-            }
+            Command::Seek(ms) => self.seek_to(ms),
             Command::SetLiked { uri, liked } => {
                 let events = self.events.clone();
                 self.query(move |api| async move {
@@ -584,7 +579,41 @@ impl Engine {
 
     fn start_playing(&mut self, target: PlayTarget) {
         self.optimistic_playing = Some((true, Instant::now() + OPTIMISTIC_HOLD));
+        // Known before the next poll, so "from the first song" pressed right
+        // after means this list.
+        self.snapshot.context_uri = match &target {
+            PlayTarget::Resume => self.snapshot.context_uri.take(),
+            PlayTarget::Context(uri) | PlayTarget::ContextStart(uri) => Some(uri.clone()),
+            PlayTarget::Tracks(_) => None,
+        };
         self.perform(Action::Play(target));
+    }
+
+    /// Go back to the first song of the list that's playing, or to the start
+    /// of a song playing on its own.
+    fn play_from_start(&mut self) {
+        if let Some(uri) = self.snapshot.context_uri.clone() {
+            // Poll quickly until the first song is on, as after a skip.
+            self.skip = Some(self.skip_wait());
+            self.notice("Playing from the first song.");
+            self.start_playing(PlayTarget::ContextStart(uri));
+        } else if self.snapshot.track_uri.is_some() {
+            self.notice("This song isn't part of a list, so it starts over.");
+            self.seek_to(0);
+            self.emit(Event::Playback(PlaybackUpdate::Position(0)));
+        } else {
+            self.notice("Nothing is playing yet.");
+        }
+    }
+
+    fn seek_to(&mut self, ms: u32) {
+        let now = Instant::now();
+        self.hold_position_until = Some(now + OPTIMISTIC_HOLD);
+        if self.local(SpeakerCommand::Seek(ms), CONFIRM_DELAY) {
+            self.seek.clear();
+        } else if let Some(ms) = self.seek.offer(ms, now) {
+            self.perform(Action::Seek(ms));
+        }
     }
 
     /// Run an action in the background.
@@ -625,14 +654,18 @@ impl Engine {
         }
     }
 
-    /// Next or previous. The UI has already moved; poll quickly until
-    /// Spotify has too, instead of waiting for the regular poll.
-    fn skip(&mut self, action: Action, command: SpeakerCommand) {
-        self.skip = Some(SkipWait {
+    fn skip_wait(&self) -> SkipWait {
+        SkipWait {
             from_uri: self.snapshot.track_uri.clone(),
             from_progress: self.snapshot.progress_ms,
             until: Instant::now() + SKIP_WAIT,
-        });
+        }
+    }
+
+    /// Next or previous. The UI has already moved; poll quickly until
+    /// Spotify has too, instead of waiting for the regular poll.
+    fn skip(&mut self, action: Action, command: SpeakerCommand) {
+        self.skip = Some(self.skip_wait());
         if !self.local(command, SKIP_POLL) {
             self.perform(action);
         }
@@ -1153,6 +1186,7 @@ impl Engine {
                 self.emit(Event::Playback(PlaybackUpdate::Stopped));
             }
             self.snapshot.track_uri = None;
+            self.snapshot.context_uri = None;
             self.snapshot.is_playing = false;
             self.snapshot.status_sent = false;
             if self.snapshot.device_id.take().is_some() {
@@ -1161,6 +1195,7 @@ impl Engine {
             return;
         };
 
+        self.snapshot.context_uri = state.context.as_ref().and_then(|c| c.uri.clone());
         if let Some(item) = &state.item
             && self.snapshot.track_uri.as_deref() != Some(item.uri.as_str())
         {

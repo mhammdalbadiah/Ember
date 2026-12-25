@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0 — 2026-12-25
+
+### New
+
+- **A key for the first song.** `g` (or `home`) in the player goes back to the
+  first song of the playlist, album or Liked Songs that's on.
+  A song playing on its own starts over. It's in the palette and
+  the help too, and `first_song` in `config.toml` gives it another key.
+- `home` and `end` jump to the first and last row in every window with a list.
+  `ctrl+g` goes to the first one too.
+
 ## 2.1.0 — 2026-12-22
 
 ### New

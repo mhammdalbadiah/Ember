@@ -204,6 +204,7 @@ impl Engine {
             | Command::SetShuffle(_)
             | Command::SetRepeat(_)
             | Command::PlayUri(_)
+            | Command::PlayFromStart
             | Command::AddToQueue(_)
             | Command::Search(_)
             | Command::LoadPlaylists

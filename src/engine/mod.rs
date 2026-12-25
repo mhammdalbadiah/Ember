@@ -44,6 +44,8 @@ pub enum Command {
     SetShuffle(bool),
     SetRepeat(Repeat),
     PlayLikedSongs,
+    /// Play the playlist or album that's on from its first song.
+    PlayFromStart,
     PlayLink(SpotifyLink),
     /// Play a Spotify URI from search or the library: a track or episode on
     /// its own, anything else as a context.

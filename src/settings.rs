@@ -159,6 +159,7 @@ pub const TEMPLATE: &str = r##"# Ember's settings. Every line starting with # is
 # play_pause   = "space"
 # next         = "n"
 # previous     = "p"
+# first_song   = "g"
 # seek_forward = "right"
 # seek_back    = "left"
 # volume_up    = "+"
