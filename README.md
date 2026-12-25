@@ -9,7 +9,7 @@
 Album art in real pixels · lyrics that light up word by word · nine themes · written in Rust
 
 [![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml?query=branch%3Amain)
-![Version 1.1.0](https://img.shields.io/badge/version-2.1.0-00CED1)
+![Version 2.2.0](https://img.shields.io/badge/version-2.2.0-00CED1)
 ![Fedora, macOS, Windows](https://img.shields.io/badge/runs%20on-Fedora%20·%20macOS%20·%20Windows-555)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust)
 ![License: MIT](https://img.shields.io/badge/license-MIT-555)
@@ -436,6 +436,7 @@ are kept.
 |---|---|
 | `space` | play / pause |
 | `n` / `p` | next / previous |
+| `g` or `home` | first song: plays the playlist or album that's on from its first song |
 | `←` `→` | seek 5 s (`shift`: 15 s); click the bar to jump |
 | `0`–`9` | jump to 0–90 % of the song |
 | `+` `-` | volume (or scroll the mouse wheel); `m` mutes |
@@ -448,6 +449,7 @@ are kept.
 | `d` | choose the device |
 | `tab` | switch between lyrics and up next |
 | `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
+| `home` / `end` | in a window: jump to the first / last row (`ctrl+g` also goes to the first) |
 | mouse | click the top bar, buttons, ♥, volume bar or the prompt at the bottom; drag the progress bar |
 | `:` or `ctrl+k` | command palette: type to find any action, `enter` runs it |
 | `?` | all keys, grouped |

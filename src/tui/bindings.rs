@@ -36,6 +36,7 @@ const DEFS: &[Def] = &[
     def("play_pause", Char(' '), &[Char(' '), Char('k')]),
     def("next", Char('n'), &[Char('n')]),
     def("previous", Char('p'), &[Char('p')]),
+    def("first_song", Char('g'), &[Char('g'), KeyCode::Home]),
     def("seek_forward", Right, &[Right, Char('.')]),
     def("seek_back", Left, &[Left, Char(',')]),
     def("volume_up", Char('+'), &[Char('+'), Char('='), Up]),

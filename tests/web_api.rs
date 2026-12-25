@@ -197,6 +197,34 @@ fn api_after_wait(base: &str) -> Api {
 }
 
 #[tokio::test]
+async fn plays_a_list_from_its_first_song() {
+    // Artists don't take a starting place: those play without one.
+    let (base, seen) = serve(Arc::new(|req: &Seen| {
+        if req.body.contains("artist") && req.body.contains("offset") {
+            let error = r#"{"error":{"status":400,"message":"Can't have offset for context type: ARTIST"}}"#;
+            (400, vec![], error.into())
+        } else {
+            (204, vec![], String::new())
+        }
+    }))
+    .await;
+    let api = api(&base, "a", 3600);
+    for uri in ["spotify:playlist:p", "spotify:artist:x"] {
+        let target = PlayTarget::ContextStart(uri.into());
+        assert_eq!(api.play(&target, None).await, Ok(()));
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].body.contains(r#""offset":{"position":0}"#));
+    assert!(
+        seen[0]
+            .body
+            .contains(r#""context_uri":"spotify:playlist:p""#)
+    );
+    assert!(!seen[2].body.contains("offset"));
+}
+
+#[tokio::test]
 async fn maps_player_errors() {
     let (base, seen) = serve(Arc::new(|req: &Seen| {
         if req.line.starts_with("PUT /v1/me/player/play") {

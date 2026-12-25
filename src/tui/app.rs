@@ -1400,6 +1400,7 @@ impl App {
                 self.playback.status = PlayStatus::Loading;
                 self.command(Command::PlayLikedSongs);
             }
+            KeyCode::Char('g') | KeyCode::Home => self.command(Command::PlayFromStart),
             KeyCode::Char('?') | KeyCode::F(1) => self.overlay = Some(Overlay::Help),
             KeyCode::Char('t') => {
                 let selected = Look::ALL.iter().position(|l| *l == self.look).unwrap_or(0);
@@ -1490,16 +1491,13 @@ impl App {
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let up = matches!(key.code, KeyCode::Up)
-            || (ctrl && matches!(key.code, KeyCode::Char('p' | 'k')));
-        let down = matches!(key.code, KeyCode::Down)
-            || (ctrl && matches!(key.code, KeyCode::Char('n' | 'j')));
+        let typing = !matches!(overlay, Overlay::Themes { .. } | Overlay::Devices { .. });
+        let moves = Move::of(key, typing);
 
         match overlay {
             Overlay::Themes { selected, .. } => {
-                if up || down || matches!(key.code, KeyCode::Char('j' | 'k')) {
-                    let up = up || key.code == KeyCode::Char('k');
-                    *selected = step(*selected, Look::ALL.len(), up);
+                if let Some(moves) = moves {
+                    *selected = moves.from(*selected, Look::ALL.len());
                     self.look = Look::ALL[*selected];
                     self.fade_in = Some((now, LOOK_FADE));
                 } else if let KeyCode::Char(c @ '1'..='9') = key.code {
@@ -1530,8 +1528,8 @@ impl App {
             }
             Overlay::Palette { input, selected } => {
                 let entries = actions::matching(&input.text);
-                if up || down {
-                    *selected = step(*selected, entries.len(), up);
+                if let Some(moves) = moves {
+                    *selected = moves.from(*selected, entries.len());
                 } else if key.code == KeyCode::Enter {
                     if let Some(entry) = entries.get(*selected).cloned() {
                         self.close_overlay(now);
@@ -1543,8 +1541,8 @@ impl App {
             }
             Overlay::Search(search) => {
                 let count = search.results.len();
-                if up || down {
-                    search.selected = step(search.selected, count, up);
+                if let Some(moves) = moves {
+                    search.selected = moves.from(search.selected, count);
                 } else if key.code == KeyCode::Enter {
                     if let Some(item) = search.results.get(search.selected).cloned() {
                         self.play_item(&item, now);
@@ -1564,8 +1562,8 @@ impl App {
             }
             Overlay::Library { filter, selected } => {
                 let items = filtered(self.playlists.as_deref().unwrap_or_default(), filter);
-                if up || down {
-                    *selected = step(*selected, items.len(), up);
+                if let Some(moves) = moves {
+                    *selected = moves.from(*selected, items.len());
                 } else if key.code == KeyCode::Enter {
                     if let Some(item) = items.get(*selected).map(|i| (*i).clone()) {
                         self.play_item(&item, now);
@@ -1575,9 +1573,8 @@ impl App {
                 }
             }
             Overlay::Devices { selected } => {
-                if up || down || matches!(key.code, KeyCode::Char('j' | 'k')) {
-                    let up = up || key.code == KeyCode::Char('k');
-                    *selected = step(*selected, self.devices.len(), up);
+                if let Some(moves) = moves {
+                    *selected = moves.from(*selected, self.devices.len());
                 } else if key.code == KeyCode::Enter {
                     if let Some(device) = self.devices.get(*selected).cloned() {
                         self.close_overlay(now);
@@ -1682,15 +1679,18 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => self.scrubbing = None,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = mouse.kind == MouseEventKind::ScrollUp;
+                let moves = if up { Move::Up } else { Move::Down };
                 match &mut self.overlay {
-                    Some(Overlay::Search(s)) => s.selected = step(s.selected, s.results.len(), up),
+                    Some(Overlay::Search(s)) => {
+                        s.selected = moves.from(s.selected, s.results.len())
+                    }
                     Some(Overlay::Devices { selected }) => {
-                        *selected = step(*selected, self.devices.len(), up)
+                        *selected = moves.from(*selected, self.devices.len())
                     }
                     Some(Overlay::Library { filter, selected }) => {
                         let n =
                             filtered(self.playlists.as_deref().unwrap_or_default(), filter).len();
-                        *selected = step(*selected, n, up);
+                        *selected = moves.from(*selected, n);
                     }
                     Some(_) => {}
                     None if in_player => self.change_volume(if up { 2 } else { -2 }),
@@ -2040,12 +2040,44 @@ pub fn filtered<'a>(items: &'a [CatalogItem], filter: &Input) -> Vec<&'a Catalog
         .collect()
 }
 
-/// Move a list selection, wrapping around.
-fn step(selected: usize, len: usize, up: bool) -> usize {
-    match (len, up) {
-        (0, _) => 0,
-        (_, true) => selected.checked_sub(1).unwrap_or(len - 1),
-        (_, false) => (selected + 1) % len,
+/// Moving the highlight in a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Move {
+    Up,
+    Down,
+    First,
+    Last,
+}
+
+impl Move {
+    /// What `key` does in a list. Where letters are being typed they aren't
+    /// moves, only their ctrl combinations are.
+    fn of(key: KeyEvent, typing: bool) -> Option<Move> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        Some(match key.code {
+            KeyCode::Up => Move::Up,
+            KeyCode::Down => Move::Down,
+            KeyCode::Home => Move::First,
+            KeyCode::End => Move::Last,
+            KeyCode::Char('p' | 'k') if ctrl => Move::Up,
+            KeyCode::Char('n' | 'j') if ctrl => Move::Down,
+            KeyCode::Char('g') if ctrl || !typing => Move::First,
+            KeyCode::Char('k') if !typing => Move::Up,
+            KeyCode::Char('j') if !typing => Move::Down,
+            _ => return None,
+        })
+    }
+
+    /// The row to highlight next, of `len`. Up and down wrap around.
+    fn from(self, selected: usize, len: usize) -> usize {
+        let last = len.saturating_sub(1);
+        match self {
+            Move::Up => selected.checked_sub(1).unwrap_or(last).min(last),
+            Move::Down if selected >= last => 0,
+            Move::Down => selected + 1,
+            Move::First => 0,
+            Move::Last => last,
+        }
     }
 }
 
@@ -2192,6 +2224,54 @@ mod tests {
             TermEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)),
             Instant::now(),
         );
+    }
+
+    #[test]
+    fn one_key_goes_to_the_first_song() {
+        for code in [KeyCode::Char('g'), KeyCode::Char('ل'), KeyCode::Home] {
+            let mut app = connected();
+            press(&mut app, code);
+            let effects = app.take_effects();
+            assert!(
+                matches!(effects[..], [Effect::Engine(Command::PlayFromStart)]),
+                "{code:?}: {effects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_jump_to_the_first_row() {
+        let mut app = connected();
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::End);
+        assert_eq!(app.look, Look::ALL[Look::ALL.len() - 1]);
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.look, Look::ALL[0]);
+        press(&mut app, KeyCode::Esc);
+
+        // In the search window g is a letter; home and ctrl+g move.
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('g'));
+        let Some(Overlay::Search(search)) = &mut app.overlay else {
+            panic!("search is open");
+        };
+        assert_eq!(search.input.text, "g");
+        search.results = vec![
+            CatalogItem {
+                kind: CatalogKind::Track,
+                uri: "spotify:track:a".into(),
+                name: "Song".into(),
+                detail: "Artist".into(),
+                duration_ms: None,
+            };
+            3
+        ];
+        search.selected = 2;
+        press(&mut app, KeyCode::Home);
+        let Some(Overlay::Search(search)) = &app.overlay else {
+            panic!("search is still open");
+        };
+        assert_eq!((search.selected, search.input.text.as_str()), (0, "g"));
     }
 
     fn track(uri: &str) -> TrackInfo {
@@ -2791,8 +2871,11 @@ mod tests {
 
     #[test]
     fn list_steps_wrap() {
-        assert_eq!(step(0, 3, true), 2);
-        assert_eq!(step(2, 3, false), 0);
-        assert_eq!(step(0, 0, false), 0);
+        assert_eq!(Move::Up.from(0, 3), 2);
+        assert_eq!(Move::Down.from(2, 3), 0);
+        assert_eq!(Move::Down.from(0, 0), 0);
+        assert_eq!(Move::First.from(2, 3), 0);
+        assert_eq!(Move::Last.from(0, 3), 2);
+        assert_eq!(Move::Last.from(0, 0), 0);
     }
 }

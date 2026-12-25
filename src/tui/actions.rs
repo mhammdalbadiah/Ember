@@ -73,6 +73,13 @@ pub fn all() -> Vec<Entry> {
         key(Playback, "p", "Previous song", "back", Char('p')),
         key(
             Playback,
+            "g",
+            "First song in the list",
+            "go top restart playlist album beginning",
+            Char('g'),
+        ),
+        key(
+            Playback,
             "→",
             "Seek forward 5 s",
             "shift 15",
