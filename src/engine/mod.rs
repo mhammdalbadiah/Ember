@@ -15,14 +15,16 @@
 #[cfg(feature = "librespot-backend")]
 pub mod librespot;
 pub mod speaker;
+pub mod videos;
 pub mod volume;
 pub mod web;
 
 use std::thread;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::{config::AppConfig, spotify::SpotifyLink};
+use crate::{config::AppConfig, history::Listen, spotify::SpotifyLink};
 
 /// Requests from the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +52,23 @@ pub enum Command {
     /// Play a Spotify URI from search or the library: a track or episode on
     /// its own, anything else as a context.
     PlayUri(String),
+    /// Play a list from one of its songs. `rest` is that song and the ones
+    /// after it, for lists Spotify can't start in the middle.
+    PlayFrom {
+        list: String,
+        track: String,
+        rest: Vec<String>,
+    },
+    /// Fetch the songs of a playlist, album, artist or Liked Songs, from
+    /// `offset` on; answered with [`Event::Listing`].
+    OpenList {
+        item: CatalogItem,
+        offset: u32,
+    },
+    /// Fetch what the account played lately; answered with [`Event::Recent`].
+    LoadRecent,
+    /// Find the looping video of a track; answered with [`Event::Video`].
+    LoadVideo(String),
     /// Add a track or episode URI to the end of the queue.
     AddToQueue(String),
     /// Search the catalogue; answered with [`Event::SearchResults`].
@@ -93,6 +112,23 @@ pub enum Event {
         items: Vec<CatalogItem>,
     },
     Playlists(Vec<CatalogItem>),
+    /// Songs of a list, from `offset` on.
+    Listing {
+        offset: u32,
+        listing: Listing,
+    },
+    /// A list couldn't be loaded; what to tell the user.
+    ListingFailed {
+        uri: String,
+        message: String,
+    },
+    /// Songs the account played lately, oldest first.
+    Recent(Vec<Listen>),
+    /// The looping video of a track, if it has one.
+    Video {
+        uri: String,
+        video: videos::Video,
+    },
     /// The playlists couldn't be loaded; what to tell the user.
     PlaylistsFailed(String),
     /// Tracks that play after the current one.
@@ -198,6 +234,9 @@ pub struct TrackInfo {
     pub duration_ms: u32,
     /// Cover image URL, around 300 to 640 px wide.
     pub art_url: Option<String>,
+    pub album_uri: Option<String>,
+    /// The first artist's.
+    pub artist_uri: Option<String>,
 }
 
 impl TrackInfo {
@@ -207,8 +246,9 @@ impl TrackInfo {
 }
 
 /// What a catalogue entry is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CatalogKind {
+    #[default]
     Track,
     Album,
     Artist,
@@ -230,7 +270,8 @@ impl CatalogKind {
 }
 
 /// A search result or library entry the user can play.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CatalogItem {
     pub kind: CatalogKind,
     pub uri: String,
@@ -238,6 +279,50 @@ pub struct CatalogItem {
     /// Artists, owner or track count, depending on the kind.
     pub detail: String,
     pub duration_ms: Option<u32>,
+    /// Its picture, 300 to 640 px wide.
+    pub art_url: Option<String>,
+    /// A song's album.
+    pub album: Option<String>,
+    /// Changes whenever a playlist does, so a saved copy can be trusted.
+    pub version: Option<String>,
+}
+
+impl CatalogItem {
+    /// Whether it's a list that can be opened, rather than one song.
+    pub fn is_list(&self) -> bool {
+        self.kind != CatalogKind::Track
+    }
+}
+
+/// The songs of a playlist, album, artist or Liked Songs, as far as they
+/// have been loaded. An artist's also has their albums.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Listing {
+    pub uri: String,
+    pub items: Vec<CatalogItem>,
+    /// How many songs there are in all, when Spotify says.
+    pub total: Option<u32>,
+    /// Where the next page starts, when there is one.
+    pub next: Option<u32>,
+    /// Its name, picture and a line about it, when they came along.
+    pub name: Option<String>,
+    pub art_url: Option<String>,
+    pub detail: Option<String>,
+}
+
+impl Listing {
+    /// Add the page that starts at `offset`. False when it doesn't follow
+    /// on from what's here.
+    pub fn extend(&mut self, offset: u32, page: Listing) -> bool {
+        if self.next != Some(offset) || self.uri != page.uri {
+            return false;
+        }
+        self.items.extend(page.items);
+        self.total = page.total.or(self.total);
+        self.next = page.next;
+        true
+    }
 }
 
 /// A Spotify Connect device (the Spotify app, a phone, a speaker).

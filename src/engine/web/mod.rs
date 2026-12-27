@@ -5,6 +5,7 @@
 //! librespot, which Spotify blocks for many accounts.
 
 pub mod api;
+mod browse;
 pub mod model;
 mod runner;
 pub mod token;

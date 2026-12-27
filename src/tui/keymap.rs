@@ -53,6 +53,7 @@ fn latin(c: char) -> Option<char> {
         // Shifted keys that Ember uses.
         '؟' => '?',
         'ُ' => 'E', // shift+e
+        'ِ' => 'A', // shift+a
         'ْ' => 'X', // shift+x
         // Arabic-Indic and Persian digits (the macOS layout sends these).
         '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),

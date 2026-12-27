@@ -31,6 +31,11 @@ impl Input {
         self.text.push_str(flat.trim_end());
     }
 
+    /// Empty it. Returns true when there was something.
+    pub fn clear(&mut self) -> bool {
+        !std::mem::take(&mut self.text).is_empty()
+    }
+
     pub fn trimmed(&self) -> &str {
         self.text.trim()
     }

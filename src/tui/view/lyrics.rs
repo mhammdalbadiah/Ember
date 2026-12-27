@@ -14,7 +14,7 @@ use ratatui::{
 
 use super::widgets;
 use crate::tui::{
-    app::{App, LYRIC_LEAD_MS},
+    app::{App, Control, LYRIC_LEAD_MS},
     bidi,
     cipher::Settle,
     color::Rgb,
@@ -79,6 +79,19 @@ pub fn draw(
         let line = Lyrics::current_line(text, position(app, now));
         app.lyric_cursor.follow(line, now);
     }
+    if let Lyrics::Synced(text) = &app.lyrics {
+        // Every line is a place to jump to.
+        let (scroll, gap) = scroll(app, area, now, gap);
+        let rows = (0..area.height).filter_map(|row| {
+            let line = usize::try_from(scroll + row as isize).ok()?;
+            let index = line / gap;
+            let real = line.is_multiple_of(gap) && !Lyrics::is_rest(text, index);
+            let at = Rect::new(area.x, area.y + row, area.width, 1);
+            real.then_some((at, Control::Lyric(index)))
+        });
+        let rows: Vec<_> = rows.collect();
+        app.hits.controls.extend(rows);
+    }
     let app = &*app;
     let width = area.width as usize;
     let message = |text: &str| Line::styled(text.to_owned(), theme.fg(theme.muted));
@@ -112,6 +125,23 @@ pub fn draw(
     frame.render_widget(paragraph, area);
 }
 
+/// The row of the whole song's lyrics at the top of `area`, and the rows
+/// from one line to the next.
+fn scroll(app: &App, area: Rect, now: Instant, gap: Option<usize>) -> (isize, usize) {
+    let cursor = app.lyric_cursor;
+    let t = super::player::ease(cursor.progress(now));
+    let height = area.height as usize;
+    // A blank row between lines when there's room: easier to read.
+    let gap = gap.unwrap_or(if height >= 16 { 2 } else { 1 }).max(1);
+    let focus_row = (height * 2 / 5 / gap * gap) as f32;
+    // The lines glide up into place rather than jumping: the scroll
+    // position (in rows) eases from the last line to this one.
+    let to = cursor.current.unwrap_or(0) as f32 * gap as f32;
+    let from = cursor.previous.map_or(to, |p| p as f32 * gap as f32);
+    let top = (from + (to - from) * t).round() as isize - focus_row as isize;
+    (top, gap)
+}
+
 /// The rows of synced lyrics around the line being sung.
 fn synced(
     app: &App,
@@ -126,14 +156,7 @@ fn synced(
     let current = cursor.current;
     let t = super::player::ease(cursor.progress(now));
     let height = area.height as usize;
-    // A blank row between lines when there's room: easier to read.
-    let gap = gap.unwrap_or(if height >= 16 { 2 } else { 1 });
-    let focus_row = (height * 2 / 5 / gap * gap) as f32;
-    // The lines glide up into place rather than jumping: the scroll
-    // position (in rows) eases from the last line to this one.
-    let to = current.unwrap_or(0) as f32 * gap as f32;
-    let from = cursor.previous.map_or(to, |p| p as f32 * gap as f32);
-    let scroll = (from + (to - from) * t).round() as isize - focus_row as isize;
+    let (scroll, gap) = scroll(app, area, now, gap);
 
     // How faded a line is, 0 (bright) to 1 (gone), for the line sung.
     let fade_for = |index: usize, sung: Option<usize>| -> f32 {
@@ -375,6 +398,7 @@ pub fn draw_big(
     // The line before, the next one in clear, and those after still
     // shuffling.
     let faded = |amount: f32| theme.text.mix(theme.sky, 0.4).mix(theme.base(), amount);
+    let mut places = Vec::new();
     let mut quiet = |index: Option<usize>, y: u16, colour: Rgb| {
         let Some((i, (_, words))) = index.and_then(|i| Some((i, text.get(i)?))) else {
             return;
@@ -392,6 +416,8 @@ pub fn draw_big(
             align
         };
         plain(frame, area, y, Line::styled(words, theme.fg(colour)), align);
+        let at = Rect::new(area.x, y, area.width, 1).intersection(area);
+        places.push((at, Control::Lyric(i)));
     };
     let next = lead.map(|l| l.index).or(current).map_or(0, |i| i + 1);
     let before = next.checked_sub(if lead.is_some() { 2 } else { 1 });
@@ -409,6 +435,7 @@ pub fn draw_big(
         quiet(Some(next + step), y, faded([0.12, 0.45, 0.62][step]));
         y += 2;
     }
+    app.hits.controls.extend(places);
     true
 }
 

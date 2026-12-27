@@ -279,6 +279,12 @@ pub fn centered_line(frame: &mut Frame, area: Rect, line: Line) {
     frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), area);
 }
 
+/// A line of `text`. Unlike `Line::styled`, it leaves the rest of its row, and
+/// so the landscape there, as it is.
+pub fn words(text: impl Into<String>, style: Style) -> Line<'static> {
+    Line::from(Span::styled(text.into(), style))
+}
+
 pub fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
 }

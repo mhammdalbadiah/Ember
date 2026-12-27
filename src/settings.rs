@@ -30,6 +30,9 @@ pub struct Settings {
     /// Show the song in the system's media controls (MPRIS on Linux, Now
     /// Playing on macOS) and follow the media keys. On unless `false`.
     pub media_controls: Option<bool>,
+    /// Keep what was listened to, on this computer, for the "Your listening"
+    /// page. On unless `false`.
+    pub history: Option<bool>,
     /// Player keys: an action's name and the key (or keys) that do it.
     pub keys: BTreeMap<String, Keys>,
     pub lastfm: LastfmSettings,
@@ -82,6 +85,10 @@ impl LastfmSettings {
 impl Settings {
     pub fn media_controls(&self) -> bool {
         self.media_controls != Some(false)
+    }
+
+    pub fn history(&self) -> bool {
+        self.history != Some(false)
     }
 
     /// Read the file at `path`. A missing file is fine (all defaults). A
@@ -150,6 +157,10 @@ pub const TEMPLATE: &str = r##"# Ember's settings. Every line starting with # is
 # (MPRIS on Linux, Now Playing on macOS).
 # media_controls = true
 
+# Keep what you listen to for the "Your listening" page (h). It never leaves
+# this computer. false stops counting.
+# history = true
+
 # Player keys. Give an action one key or a list. A key moved here stops
 # doing its old job, unless another action takes it.
 # Keys: a letter ("j", "J"), space, tab, enter, esc, backspace, left, right,
@@ -176,6 +187,12 @@ pub const TEMPLATE: &str = r##"# Ember's settings. Every line starting with # is
 # lyrics_queue = "tab"
 # devices      = "d"
 # themes       = "t"
+# listening    = "h"
+# album        = "a"
+# artist       = "A"
+# next_line    = "]"
+# previous_line = "["
+# videos       = "v"
 # palette      = ":"
 # help         = "?"
 # speaker      = "E"

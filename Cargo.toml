@@ -1,6 +1,6 @@
 [package]
 name = "ember"
-version = "2.2.0"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, beautiful Spotify client for your terminal"
@@ -77,6 +77,13 @@ log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime", "auto-color"] }
 # The optional config file (see src/settings.rs)
 toml = "1"
+# Local days and hours for the listening history (see src/history.rs)
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Song videos: reading the file and decoding H.264, both plain Rust (see
+# src/tui/video.rs)
+re_mp4 = "0.4"
+rusty_h264-common = "1"
+rusty_h264-decoder = "1"
 # Last.fm request signatures (see src/lastfm.rs)
 md-5 = "0.10"
 

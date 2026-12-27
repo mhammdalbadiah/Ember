@@ -32,7 +32,7 @@ use crate::{
         playback::{PlayStatus, format_time},
         spectrum,
         theme::{self, Theme},
-        world,
+        video, world,
     },
 };
 
@@ -650,6 +650,40 @@ fn draw_record(frame: &mut Frame, frames: &[Picture], slot: Rect, position: Opti
     }
 }
 
+/// The shape a song's video gets in this theme.
+fn video_size(app: &App, area: Rect) -> Size {
+    let (w, h) = (u32::from(area.width), u32::from(area.height));
+    // Flow's row of covers and Horizon's sun are built around a square.
+    let square = matches!(app.look, Look::Flow | Look::Horizon);
+    // Elsewhere it's a little taller than wide where there's room across,
+    // and as slim as it was filmed (9 by 16) where there isn't. A cell is
+    // twice as tall as wide.
+    let widest = if square { h * 2 } else { h * 3 / 2 };
+    let slimmest = if square { h * 2 } else { h * 9 / 8 };
+    let (w, h) = if w >= slimmest {
+        (w.min(widest), h)
+    } else {
+        (w, w * h / slimmest.max(1))
+    };
+    Size::new(w.max(1) as u16, h.max(1) as u16)
+}
+
+/// The song's video in the cover's place, if it has one and it's ready.
+fn draw_video(frame: &mut Frame, app: &mut App, area: Rect, now: Instant) -> Option<Rect> {
+    if area.height < 4 || !app.expects_video() {
+        return None;
+    }
+    let size = video_size(app, area);
+    app.hits.video = Some(size);
+    let pictures = app.video_pictures(size)?;
+    let index = video::frame_at(app.playback.position(now), pictures.len());
+    let picture = pictures.get(index)?;
+    let shown = picture.size();
+    let slot = widgets::centered(area, shown.width, shown.height);
+    frame.render_widget(picture, slot);
+    Some(slot)
+}
+
 /// The cover, centred and as large as fits (cells are about twice as tall
 /// as they are wide). Returns the area it occupies.
 pub(super) fn draw_cover(
@@ -659,6 +693,9 @@ pub(super) fn draw_cover(
     area: Rect,
     now: Instant,
 ) -> Rect {
+    if let Some(slot) = draw_video(frame, app, area, now) {
+        return slot;
+    }
     let height = area.height.min(area.width / 2).max(1);
     let size = Size::new(height * 2, height);
     let slot = widgets::centered(area, size.width, size.height);
@@ -968,7 +1005,7 @@ fn start_x(area: Rect, width: u16, align: Alignment) -> u16 {
 }
 
 /// Draw `parts` in `area`, recording where the clickable ones went.
-fn draw_buttons(
+pub(super) fn draw_buttons(
     frame: &mut Frame,
     app: &mut App,
     area: Rect,

@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.0.0 — 2026-12-27
+
+### New
+
+- **Songs that move.** The short looping video Spotify has for many songs
+  (its "Canvas") plays where the cover was, and stops when you pause. In
+  Valley it's as tall as the window. Needs Ghostty, kitty or half blocks, and
+  Ember's own Spotify sign-in (`E`, once). `v` turns it off. Spotify doesn't
+  offer these videos to other apps officially, so it may stop working one
+  day; covers stay then.
+- **Playlists, albums and artists open.** `l` is a full-screen library with
+  the cover of the chosen list, and `enter` opens it: every song with its
+  artist, album and length. Type to filter, play from any song, queue one
+  with `tab`, shuffle it all with `ctrl+s`. `a` opens the album of the song
+  that's on and `A` its artist. Opened playlists and albums are kept on disk,
+  so opening them again needs no request to Spotify.
+- **Your listening.** `h` shows your minutes, top songs, top artists and days
+  in a row over a week, a month, a year or all time, with a mountain ridge
+  that has a peak for every day. It's counted on your computer and stays
+  there; `history = false` in `config.toml` turns it off.
+- **A home screen that knows you.** The lists you played last are there with a
+  number each: `1` plays the first.
+- **Jump by the words.** `[` and `]` go from line to line of the lyrics, and
+  a click on a line jumps to it.
+
+### Changed
+
+- Search fills the screen, with what you type in huge letters. `enter` on a
+  playlist, album or artist opens it now; `tab` plays it.
+- Lyrics are kept on disk, so a song you play again has them at once.
+
 ## 2.2.0 — 2026-12-25
 
 ### New

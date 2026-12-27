@@ -7,6 +7,7 @@
 //! - [`tui`]: the terminal player
 //! - [`presence`]: the song on the Discord profile
 //! - [`media_controls`]: the system's media controls and media keys
+//! - [`history`]: what was listened to, for the "Your listening" page
 //! - [`lastfm`]: Last.fm scrobbling
 //! - [`cli`]: one-shot commands such as `ember next`
 //! - [`config`], [`settings`], [`logging`]: defaults, paths, `config.toml`
@@ -16,6 +17,7 @@ pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod engine;
+pub mod history;
 pub mod lastfm;
 pub mod logging;
 pub mod media_controls;
