@@ -6,10 +6,10 @@
 
 **A fast, beautiful Spotify player for your terminal.**
 
-Album art in real pixels · lyrics that light up word by word · nine themes · written in Rust
+Songs that move · playlists that fill the screen · lyrics that light up word by word · nine themes · written in Rust
 
 [![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml?query=branch%3Amain)
-![Version 2.2.0](https://img.shields.io/badge/version-2.2.0-00CED1)
+![Version 2.2.0](https://img.shields.io/badge/version-3.0.0-00CED1)
 ![Fedora, macOS, Windows](https://img.shields.io/badge/runs%20on-Fedora%20·%20macOS%20·%20Windows-555)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust)
 ![License: MIT](https://img.shields.io/badge/license-MIT-555)
@@ -18,9 +18,9 @@ Album art in real pixels · lyrics that light up word by word · nine themes · 
 
 <br>
 
-<img src="docs/v2/valley.jpg" alt="Ember 2.1 in the Valley theme: moonlit cliffs drawn in text characters in the album's blue, the cover in a white frame, the line being sung and the song title in huge white letters and pill buttons along the top and bottom">
+<img src="docs/v3/video.webp" alt="Ember 3.0 playing a song: its short looping video in a tall white frame on the right, a sailing boat on blue waves, while the lyrics light up in huge type over a landscape drawn in characters">
 
-<sub><i>Valley, the new default theme. The whole landscape is drawn in characters, in the album's own colours, and the line being sung is in huge type.</i></sub>
+<sub><i>The short video Spotify has for a song, looping while it plays. Everything else is drawn in characters, in the album's own colours.</i></sub>
 
 <br><br>
 
@@ -33,15 +33,17 @@ Album art in real pixels · lyrics that light up word by word · nine themes · 
 <br>
 
 > [!NOTE]
-> **Ember 2.1 is here:** every theme now lives in the same landscape of
-> characters, Valley sets the line being sung in huge type, and letters shuffle
-> into place just before their words are sung. The look is inspired by
-> [badiah.dev](https://www.badiah.dev). See [what's new](CHANGELOG.md).
+> **Ember 3.0 is here:** songs play their short looping videos, playlists,
+> albums and artists open in full-screen pages, and "Your listening" shows your
+> minutes as a mountain ridge. See [what's new](CHANGELOG.md).
 
 ## Highlights
 
 | | |
 |---|---|
+| 🎞️ **Songs that move** | The short looping video Spotify has for many songs plays where the cover was, and stops when you pause. See [Song videos](#song-videos). |
+| 📚 **Full-screen pages** | Open any playlist, album or artist, filter it as you type and play from any song in it. The song that's on stays along the bottom. |
+| ⛰️ **Your listening** | Press `h`: your minutes, top songs, top artists and days in a row, over a ridge with a peak for every day. Kept on your computer only. See [Your listening](#your-listening). |
 | 🖼️ **Album art in the terminal** | Real pixels in kitty, WezTerm, Ghostty, foot, Konsole, iTerm2 and Windows Terminal (kitty, sixel or iTerm2 protocols); crisp half blocks everywhere else. |
 | 🎨 **Colours that follow the music** | The accent is taken from the cover (k-means clustering) and glides to the next one over a second and a half while the cover cross-fades. The landscape, the lists and the buttons all follow it. Grey covers keep Ember's teal (`#00CED1`). |
 | 🅰️ **Huge titles** | Song names, greetings and pop-up headings are set in a real typeface, drawn with block characters. Arabic too, with joined letters. |
@@ -53,7 +55,7 @@ Album art in real pixels · lyrics that light up word by word · nine themes · 
 | ⚡ **Instant skips** | The next song (and its cover, colour and lyrics) is loaded ahead of time, so `n` and `p` change the screen the moment you press them. |
 | 🧈 **Smooth** | Every frame is one synchronized update, so nothing tears. Lyrics glide, toasts fade, and in the still themes nothing is drawn between changes, so Ember uses next to no CPU while a song plays. |
 | ♥ **Like, sleep timer, mouse** | `f` adds the song to Liked Songs, `z` pauses after 15 to 90 minutes or at the end of the song, and the top bar, buttons, heart and volume bar are clickable. Drag the progress bar to scrub. |
-| 🔎 **Search, playlists, queue, devices** | In pop-ups, all from the keyboard. |
+| 🔎 **Search, queue, devices** | Songs, artists, albums and playlists as you type, all from the keyboard. |
 | 🪟 **Fits any pane** | In a small window (a tmux split, a corner of the screen) Ember shows a compact player: the song, the heart and the bar. |
 | 🎮 **Discord status** | Your profile shows *Listening to Ember* with the song and cover. See [Discord](#show-what-you-play-on-discord). |
 | 🎛️ **Media keys** | The song in GNOME/KDE's media widget (MPRIS) and macOS Now Playing; play/pause, next and previous keys work in the background. See [Media keys](#media-keys-and-your-desktops-player-widget). |
@@ -63,11 +65,19 @@ Album art in real pixels · lyrics that light up word by word · nine themes · 
 | 🧰 **Scriptable** | `ember next`, `ember play daft punk`, `ember status --json` and friends work without opening the player. |
 
 <details>
-<summary><b>More screenshots</b>: home, Focus, Vinyl, library, command palette</summary>
+<summary><b>More screenshots</b>: a playlist, your listening, library, home, Focus, Vinyl</summary>
 
 <br>
 
-![The home screen: a huge greeting, the ways to start and the glowing coal, over a teal valley](docs/v2/home.jpg)
+![An opened playlist: its name in huge type, the songs with artist, album and length, and its cover in a white frame](docs/v3/list.jpg)
+
+![Your listening: 24 hours in huge type, top songs and artists, and a ridge with a peak for every day](docs/v3/listening.jpg)
+
+![The library: every playlist, with the cover of the chosen one](docs/v3/library.jpg)
+
+![The home screen: a greeting in huge type, the playlists played last and the ways to start](docs/v3/home.jpg)
+
+![Arabic lyrics in Valley beside the song's video](docs/v3/arabic.jpg)
 
 ![Focus: the line being sung in huge white type](docs/v2/focus.jpg)
 
@@ -76,8 +86,6 @@ Album art in real pixels · lyrics that light up word by word · nine themes · 
 ![Letters shuffling into place just before the line is sung](docs/v2/shuffle.jpg)
 
 ![Vinyl: the album on a turning record](docs/v2/vinyl.jpg)
-
-![The library in a white-framed window](docs/v2/library.jpg)
 
 ![The command palette, opened from the prompt at the bottom](docs/v2/palette.jpg)
 
@@ -443,14 +451,20 @@ are kept.
 | `f` | like / unlike the song (♥ next to "now playing") |
 | `z` | sleep timer: 15, 30, 45, 60, 90 minutes, end of song, off |
 | `s` / `r` | shuffle / repeat (off, all, one) |
-| `/` | search; `enter` plays, `tab` adds a song to the queue |
-| `l` / `L` | your playlists / play Liked Songs |
+| `[` / `]` | lyrics: back to the line before / on to the next one (or click a line) |
+| `/` | search; `enter` plays a song or opens a list, `tab` adds a song to the queue |
+| `l` / `L` | your library / play Liked Songs |
+| `a` / `A` | open the album / the artist of the song that's on |
+| `h` | your listening |
+| `v` | song videos on / off |
 | `o` | open a Spotify link (or just paste one) |
 | `d` | choose the device |
 | `tab` | switch between lyrics and up next |
 | `t` | theme: `↑` `↓` previews, `enter` keeps it, `esc` cancels |
 | `home` / `end` | in a window: jump to the first / last row (`ctrl+g` also goes to the first) |
 | mouse | click the top bar, buttons, ♥, volume bar or the prompt at the bottom; drag the progress bar |
+| on a page | type to filter, `enter` plays from that song, `tab` queues it, `ctrl+s` shuffles the list, `ctrl+r` loads it again, `esc` or `←` goes back |
+| `1`–`5` | on the home screen: play one of the last lists |
 | `:` or `ctrl+k` | command palette: type to find any action, `enter` runs it |
 | `?` | all keys, grouped |
 | `q` | quit (the music keeps playing in Spotify) |
@@ -459,6 +473,45 @@ Options: `ember --transparent` keeps your terminal's background,
 `--no-covers` hides album art, `--no-mouse` keeps normal text selection,
 `--theme vinyl` picks a theme for one run, and `--bidi off` leaves
 right-to-left text to the terminal (Konsole is detected automatically).
+
+## Song videos
+
+Spotify has a short looping video, a "Canvas", for many songs. Ember plays it
+where the cover was: as tall as the window in Valley, and in Flow, Wave,
+Glass, Aurora and Horizon too. It follows the song, so it stops when you
+pause. `v` turns videos off and on.
+
+- **Where:** Ghostty and kitty show them sharp, and terminals with half
+  blocks show them coarser. In WezTerm, iTerm2, foot, Konsole and Windows
+  Terminal the cover stays, because those would have to be sent every picture
+  again on every turn of the loop.
+- **Sign-in:** the videos need Ember's own Spotify sign-in, the same one as its
+  built-in player. If you haven't done it, Ember tells you once: press `E`
+  and approve in the browser. They work even when Spotify doesn't let
+  Ember play the music itself.
+- **Not every song has one**, and then the cover stays.
+- **Spotify doesn't offer these videos to other apps officially.** Ember asks
+  for them the way Spotify's own apps do, so Spotify can close that door at
+  any time. If it does, you see covers again and nothing else changes.
+- They're the short loops only. Full music videos are copy-protected and only
+  play in Spotify's own apps.
+
+The last 40 videos are kept in Ember's cache folder, so a song you play often
+doesn't download its video again.
+
+## Your listening
+
+Press `h` for the minutes you listened, your top songs and artists, and how
+many days in a row, over the last 7 days, 30 days, year or all time (`←` `→`).
+The ridge along the bottom has a peak for every day.
+
+Ember counts a song once you've heard 30 seconds of it (or half, if it's
+shorter), whatever device it plays on, while Ember is open. The first time
+you open the page it starts with the last songs Spotify remembers.
+
+The history is one plain file on your computer, `history.jsonl`, next to
+Ember's sign-in. It's never sent anywhere. Delete the file to start over, or
+set `history = false` in `config.toml` to stop counting.
 
 ## Themes
 
@@ -787,14 +840,17 @@ src/
   presence.rs        Discord status over the local Discord socket (own thread)
   media_controls/    system media controls: MPRIS (Linux, zbus) and Now Playing (macOS)
   lastfm.rs          Last.fm scrobbling: when a listen counts, signing, offline queue
+  history.rs         what was listened to, and the numbers made from it
   auth/              browser sign-in: OAuth 2.0 authorization code + PKCE
   engine/            background engine (own Tokio runtime and thread)
     mod.rs           Command/Event API between the player and the engine
     web/             playback through the Web API (Ember's speaker or the Spotify app)
       runner.rs      sign-in, polling, optimistic updates, commands, lookups
       api.rs         typed Web API client, token refresh, error mapping
+      browse.rs      opening lists, page by page, kept on disk
       model.rs       response types, search results, device choice
       token.rs       saved tokens (token.json) and refresh timing
+    videos.rs        asks Spotify where a song's video is
     speaker.rs       Ember's own Spotify Connect speaker: key check, direct controls
     librespot/       librespot session and device setup (feature `librespot-backend`, default)
   spotify/link.rs    parse Spotify links and URIs
@@ -803,6 +859,9 @@ src/
     app.rs           state and input handling; returns effects, does no I/O
     playback.rs      position extrapolation and smoothing
     media.rs         cover download/decode/encode and lyrics, off the UI task
+    app/pages.rs     the full-screen pages: library, search, lists, your listening
+    app/videos.rs    when to ask for a song's video
+    video.rs         reads and shrinks the video (pure Rust H.264)
     look.rs          the nine themes and the saved choice
     actions.rs       every player action: the command palette and help screen
     bindings.rs      keys moved in config.toml
@@ -815,7 +874,7 @@ src/
     palette.rs       k-means accent colour from the cover
     lyrics.rs        LRCLIB client and LRC parser
     theme.rs color.rs  theme derived from the accent, colour maths
-    view/            drawing: player, lyrics, Valley and home, sign-in, pop-ups, logo
+    view/            drawing: player, pages, lyrics, Valley and home, sign-in, pop-ups, logo
 assets/fonts/        the headline fonts, cut down to the letters needed
 tests/               sign-in flow end to end; Web API client against a fake server
 ```
@@ -854,8 +913,9 @@ cargo clippy --all-targets
 cargo fmt
 ```
 
-Debug builds read `EMBER_DEV_API_BASE` and `EMBER_DEV_LRCLIB_BASE` to talk to
-local mocks of the Spotify Web API and LRCLIB, for UI work without an account.
+Debug builds read `EMBER_DEV_API_BASE`, `EMBER_DEV_LRCLIB_BASE` and
+`EMBER_DEV_VIDEO_BASE` to talk to local mocks of the Spotify Web API, LRCLIB
+and the song videos, for UI work without an account.
 
 ## Credits
 

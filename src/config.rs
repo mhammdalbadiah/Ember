@@ -126,6 +126,36 @@ impl AppPaths {
         self.cache_dir.join("audio")
     }
 
+    /// Playlists and albums opened before, so they open at once.
+    pub fn lists_dir(&self) -> PathBuf {
+        self.cache_dir.join("lists")
+    }
+
+    /// Lyrics found before, so they work offline.
+    pub fn lyrics_dir(&self) -> PathBuf {
+        self.cache_dir.join("lyrics")
+    }
+
+    /// Song videos shown lately.
+    pub fn videos_dir(&self) -> PathBuf {
+        self.cache_dir.join("videos")
+    }
+
+    /// Whether song videos are switched off.
+    pub fn videos_off_file(&self) -> PathBuf {
+        self.data_dir.join("videos_off")
+    }
+
+    /// What was listened to, one song a line.
+    pub fn history_file(&self) -> PathBuf {
+        self.data_dir.join("history.jsonl")
+    }
+
+    /// The lists last played from Ember, for the home screen.
+    pub fn recents_file(&self) -> PathBuf {
+        self.data_dir.join("recents.json")
+    }
+
     /// Saved Web API tokens.
     pub fn token_file(&self) -> PathBuf {
         self.data_dir.join("token.json")

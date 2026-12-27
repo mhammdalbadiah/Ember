@@ -1,4 +1,4 @@
-//! Pop-ups: search, library, devices, open link, client ID, themes and help.
+//! Pop-ups: devices, open link, client ID, themes and help.
 
 use std::time::Instant;
 
@@ -13,14 +13,13 @@ use unicode_width::UnicodeWidthStr;
 
 use super::widgets;
 use crate::{
-    engine::{CatalogItem, CatalogKind},
+    engine::CatalogKind,
     tui::{
         actions::{self, Group},
-        app::{App, Overlay, filtered},
+        app::{App, Overlay},
         headline,
         input::Input,
         look::Look,
-        playback::format_time,
         theme::Theme,
     },
 };
@@ -48,77 +47,7 @@ pub fn draw(
         }
     };
     let glow = &glow;
-    let spin = widgets::spinner(now.duration_since(app.started).as_millis());
-    let wide = widgets::centered(area, 84, area.height.min(38));
     match overlay {
-        Overlay::Search(search) => {
-            let inner = widgets::modal(frame, app, theme, wide, "Search");
-            let [input, _, list, hint] = sections(inner);
-            draw_input(
-                frame,
-                theme,
-                input,
-                &search.input,
-                "Songs, artists, albums, playlists",
-            );
-            if search.loading {
-                status(frame, theme, list, &format!("{spin} Searching…"));
-            } else if search.input.trimmed().is_empty() {
-                status(frame, theme, list, "Start typing to search Spotify.");
-            } else if search.results.is_empty() && !search.shown_query.is_empty() {
-                status(frame, theme, list, "No results. Try fewer words.");
-            } else {
-                let items: Vec<&CatalogItem> = search.results.iter().collect();
-                draw_items(frame, theme, list, &items, search.selected, glow);
-            }
-            hints(
-                frame,
-                theme,
-                hint,
-                &[
-                    ("enter", "play"),
-                    ("tab", "add to queue"),
-                    ("↑↓", "choose"),
-                    ("esc", "close"),
-                ],
-            );
-        }
-        Overlay::Library { filter, selected } => {
-            let inner = widgets::modal(frame, app, theme, wide, "Library");
-            let [input, _, list, hint] = sections(inner);
-            draw_input(frame, theme, input, filter, "Filter playlists");
-            match &app.playlists {
-                None if app.playlists_error.is_some() => status(
-                    frame,
-                    theme,
-                    list,
-                    &format!(
-                        "Couldn't load your playlists. {} Press esc and l to try again.",
-                        app.playlists_error.as_deref().unwrap_or_default()
-                    ),
-                ),
-                None => status(
-                    frame,
-                    theme,
-                    list,
-                    &format!("{spin} Loading your playlists…"),
-                ),
-                Some(items) => {
-                    let items = filtered(items, filter);
-                    if items.is_empty() {
-                        status(frame, theme, list, "No playlists match.");
-                    } else {
-                        draw_items(frame, theme, list, &items, *selected, glow);
-                    }
-                }
-            }
-            hints(
-                frame,
-                theme,
-                hint,
-                &[("enter", "play"), ("↑↓", "choose"), ("esc", "close")],
-            );
-        }
         Overlay::Devices { selected } => {
             let height = (app.devices.len() as u16 * 2 + 8).clamp(12, 22);
             let inner = widgets::modal(
@@ -225,7 +154,13 @@ fn sections(inner: Rect) -> [Rect; 4] {
     .areas(inner)
 }
 
-fn draw_input(frame: &mut Frame, theme: &Theme, area: Rect, input: &Input, placeholder: &str) {
+pub(super) fn draw_input(
+    frame: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    input: &Input,
+    placeholder: &str,
+) {
     let mut spans = vec![Span::styled("❯ ", widgets::bold().fg(theme.sky.into()))];
     if input.text.is_empty() {
         spans.push(Span::styled("▏", theme.fg(theme.sky)));
@@ -299,7 +234,7 @@ fn hints(frame: &mut Frame, theme: &Theme, area: Rect, pairs: &[(&str, &str)]) {
     );
 }
 
-fn kind_colour(theme: &Theme, kind: CatalogKind) -> Style {
+pub(super) fn kind_colour(theme: &Theme, kind: CatalogKind) -> Style {
     let hue = match kind {
         CatalogKind::Track | CatalogKind::Collection => theme.accent.mix(theme.sky, 0.4),
         CatalogKind::Album => theme.secondary.mix(theme.text, 0.35),
@@ -309,7 +244,7 @@ fn kind_colour(theme: &Theme, kind: CatalogKind) -> Style {
 }
 
 /// A small picture for each kind of item.
-fn kind_icon(kind: CatalogKind) -> &'static str {
+pub(super) fn kind_icon(kind: CatalogKind) -> &'static str {
     match kind {
         CatalogKind::Track => "♪",
         CatalogKind::Album => "◉",
@@ -317,81 +252,6 @@ fn kind_icon(kind: CatalogKind) -> &'static str {
         CatalogKind::Playlist => "≡",
         CatalogKind::Collection => "♥",
     }
-}
-
-/// A scrolling list of catalogue items with the selection kept in view.
-/// Each item is a two-line card (icon, name and length; then what it is
-/// and who it's by) when there's room, one line otherwise.
-fn draw_items(
-    frame: &mut Frame,
-    theme: &Theme,
-    area: Rect,
-    items: &[&CatalogItem],
-    selected: usize,
-    glow: &dyn Fn(usize, usize) -> f32,
-) {
-    let per: usize = if area.height >= 10 { 3 } else { 1 };
-    let height = (area.height as usize + per / 3) / per;
-    let width = area.width as usize;
-    let selected = selected.min(items.len().saturating_sub(1));
-    let first = selected.saturating_sub(height.saturating_sub(1));
-    let mut lines: Vec<Line> = Vec::new();
-    for (i, item) in items.iter().enumerate().skip(first).take(height) {
-        let weight = glow(i, selected);
-        let icon = Span::styled(
-            format!(" {} ", kind_icon(item.kind)),
-            kind_colour(theme, item.kind).add_modifier(ratatui::style::Modifier::BOLD),
-        );
-        let time = item
-            .duration_ms
-            .map(|d| format!("  {}", format_time(d)))
-            .unwrap_or_default();
-        let label = item.kind.label().to_lowercase();
-        if per == 1 {
-            let room = width.saturating_sub(time.width() + 8);
-            let name = widgets::fit(&item.name, room);
-            let detail_room = room.saturating_sub(name.width() + 3);
-            let detail = if detail_room > 3 && !item.detail.is_empty() {
-                format!("  {}", widgets::fit(&item.detail, detail_room))
-            } else {
-                String::new()
-            };
-            let used = 3 + name.width() + detail.width() + time.width() + 2;
-            let line = Line::from(vec![
-                icon,
-                Span::styled(name, widgets::bold().fg(theme.text.into())),
-                Span::styled(detail, theme.fg(theme.muted)),
-                Span::raw(" ".repeat(width.saturating_sub(used))),
-                Span::styled(time, theme.fg(theme.muted)),
-            ]);
-            lines.push(selectable(theme, line, weight, area.width));
-            continue;
-        }
-        let room = width.saturating_sub(time.width() + 8);
-        let name = widgets::fit(&item.name, room);
-        let used = 3 + name.width() + time.width() + 2;
-        let top = Line::from(vec![
-            icon,
-            Span::styled(name, widgets::bold().fg(theme.text.into())),
-            Span::raw(" ".repeat(width.saturating_sub(used))),
-            Span::styled(time, theme.fg(theme.muted)),
-        ]);
-        let mut below = vec![
-            Span::raw("   "),
-            Span::styled(label, kind_colour(theme, item.kind)),
-        ];
-        if !item.detail.is_empty() {
-            below.push(Span::raw("   "));
-            below.push(Span::styled(
-                widgets::fit(&item.detail, width.saturating_sub(24)),
-                theme.fg(theme.subtle),
-            ));
-        }
-        lines.push(selectable(theme, top, weight, area.width));
-        lines.push(selectable(theme, Line::from(below), weight, area.width));
-        lines.push(widgets::hairline(theme, theme.surface, area.width));
-    }
-    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// Mark the selected row: ink on white, like the page you're on in the
@@ -564,20 +424,20 @@ fn draw_palette(
 fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: Instant) {
     let news: &[(&str, &str)] = &[
         (
-            "Lyrics you can read from the sofa",
-            "In Valley the line being sung is set in huge type.",
+            "Open anything (l, a, A)",
+            "Playlists, albums and artists fill the screen. Play from any song in them.",
         ),
         (
-            "Letters that shuffle",
-            "Lines arrive scrambled and settle into words just before their turn.",
+            "Songs that move (v)",
+            "The short video Spotify has for a song loops while it plays.",
         ),
         (
-            "One landscape",
-            "Every theme now lives in the valley, each with its own view of it.",
+            "Your listening (h)",
+            "Your minutes as a mountain ridge, with your top songs and artists.",
         ),
         (
-            "A new Arabic typeface",
-            "Arabic titles and big lyrics are set in Alexandria.",
+            "Jump by the words ([ and ])",
+            "Go from line to line of the lyrics, or click the one you want.",
         ),
     ];
     let width = 80.min(area.width);
@@ -599,7 +459,7 @@ fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
     .areas(inner);
     // The version in huge type, with a light sweeping across it.
     let sweep = (now.duration_since(app.started).as_secs_f32() * 0.4).fract() * 1.4 - 0.2;
-    let text = "Ember 2.1";
+    let text = "Ember 3.0";
     headline::draw_settling(
         frame,
         title,
@@ -626,7 +486,7 @@ fn draw_welcome(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
         frame,
         theme,
         hint,
-        &[("v", "try Valley"), ("enter", "start listening")],
+        &[("l", "open your library"), ("enter", "start listening")],
     );
 }
 

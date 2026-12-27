@@ -97,6 +97,8 @@ pub struct DevicesResponse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Named {
     pub name: String,
+    #[serde(default)]
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,7 +121,7 @@ pub fn best_image(images: &[Image]) -> Option<String> {
 }
 
 /// An album, or a podcast show.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Album {
     #[serde(default)]
     pub uri: String,
@@ -130,6 +132,33 @@ pub struct Album {
     pub artists: Vec<Named>,
     #[serde(default)]
     pub release_date: Option<String>,
+    /// The songs, when the album was asked for by itself.
+    #[serde(default)]
+    pub tracks: Page<Item>,
+}
+
+impl Album {
+    /// "Artist · 2024".
+    pub fn detail(&self) -> String {
+        let artists: Vec<&str> = self.artists.iter().map(|a| a.name.as_str()).collect();
+        let artists = artists.join(", ");
+        match self.release_date.as_deref().and_then(|d| d.get(..4)) {
+            Some(year) if artists.is_empty() => year.to_owned(),
+            Some(year) => format!("{artists} · {year}"),
+            None => artists,
+        }
+    }
+
+    pub fn catalog_item(&self) -> CatalogItem {
+        CatalogItem {
+            kind: CatalogKind::Album,
+            uri: self.uri.clone(),
+            name: self.name.clone(),
+            detail: self.detail(),
+            art_url: best_image(&self.images),
+            ..CatalogItem::default()
+        }
+    }
 }
 
 /// A track or a podcast episode.
@@ -174,6 +203,12 @@ impl Item {
                 .filter(|a| !a.is_empty()),
             duration_ms: self.duration_ms,
             art_url: art,
+            album_uri: self
+                .album
+                .as_ref()
+                .map(|a| a.uri.clone())
+                .filter(|uri| uri.starts_with("spotify:album:")),
+            artist_uri: self.artists.first().and_then(|a| a.uri.clone()),
         }
     }
 
@@ -185,6 +220,9 @@ impl Item {
             detail: track.artist_line(),
             name: track.title,
             duration_ms: Some(track.duration_ms),
+            art_url: track.art_url,
+            album: track.album,
+            version: None,
         }
     }
 }
@@ -195,6 +233,27 @@ pub struct Artist {
     pub name: String,
     #[serde(default)]
     pub genres: Vec<String>,
+    #[serde(default)]
+    pub images: Vec<Image>,
+}
+
+impl Artist {
+    pub fn catalog_item(&self) -> CatalogItem {
+        CatalogItem {
+            kind: CatalogKind::Artist,
+            uri: self.uri.clone(),
+            name: self.name.clone(),
+            detail: self
+                .genres
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+            art_url: best_image(&self.images),
+            ..CatalogItem::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -208,6 +267,12 @@ pub struct Playlist {
     /// Newer responses name the track count `items`.
     #[serde(default)]
     pub items: Option<Total>,
+    /// `null` for a playlist without a cover.
+    #[serde(default)]
+    pub images: Option<Vec<Image>>,
+    /// Changes whenever the playlist does.
+    #[serde(default)]
+    pub snapshot_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -245,21 +310,49 @@ impl Playlist {
             uri: self.uri.clone(),
             name: self.name.clone(),
             detail,
-            duration_ms: None,
+            art_url: self.images.as_deref().and_then(best_image),
+            version: self.snapshot_id.clone(),
+            ..CatalogItem::default()
         }
     }
 }
 
 /// One page of results. Spotify sometimes returns `null` entries.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Page<T> {
     #[serde(default = "Vec::new")]
     pub items: Vec<Option<T>>,
+    /// How many there are over all pages.
+    #[serde(default)]
+    pub total: Option<u32>,
+    /// The next page's address, when there is one.
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+/// A song in a playlist or in Liked Songs.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Saved {
+    /// `null` for songs that are gone. Older responses call it `track`.
+    #[serde(default, alias = "track")]
+    pub item: Option<Item>,
+}
+
+/// A song the account played, and when.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Played {
+    pub track: Item,
+    /// Like `2026-12-27T18:09:40.123Z`.
+    pub played_at: String,
 }
 
 impl<T> Default for Page<T> {
     fn default() -> Self {
-        Self { items: Vec::new() }
+        Self {
+            items: Vec::new(),
+            total: None,
+            next: None,
+        }
     }
 }
 
@@ -285,31 +378,8 @@ impl SearchResponse {
     /// Results in the order people usually want them: songs, then the rest.
     pub fn catalog_items(self) -> Vec<CatalogItem> {
         let tracks = self.tracks.into_items().map(|t| t.catalog_item());
-        let artists = self.artists.into_items().map(|a| CatalogItem {
-            kind: CatalogKind::Artist,
-            uri: a.uri,
-            name: a.name,
-            detail: a.genres.into_iter().take(2).collect::<Vec<_>>().join(", "),
-            duration_ms: None,
-        });
-        let albums = self.albums.into_items().map(|a| CatalogItem {
-            kind: CatalogKind::Album,
-            detail: {
-                let artists = a
-                    .artists
-                    .iter()
-                    .map(|x| x.name.as_str())
-                    .collect::<Vec<_>>();
-                let year = a.release_date.as_deref().and_then(|d| d.get(..4));
-                match year {
-                    Some(year) => format!("{} · {year}", artists.join(", ")),
-                    None => artists.join(", "),
-                }
-            },
-            uri: a.uri,
-            name: a.name,
-            duration_ms: None,
-        });
+        let artists = self.artists.into_items().map(|a| a.catalog_item());
+        let albums = self.albums.into_items().map(|a| a.catalog_item());
         let playlists = self.playlists.into_items().map(|p| p.catalog_item());
         tracks
             .chain(artists)

@@ -4,6 +4,12 @@
 //! [`Effect`]s, which the event loop carries out. That keeps every key press
 //! instant and makes the behaviour testable without a terminal.
 
+mod pages;
+mod videos;
+
+pub use pages::{Library, List, Listening, Page};
+pub use videos::VideoJob;
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
@@ -41,8 +47,11 @@ use crate::{
         CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, PlaybackUpdate,
         TrackInfo, volume,
     },
+    history::{Listen, Range},
     spotify::SpotifyLink,
 };
+use pages::Listings;
+use videos::VideoState;
 
 const SEEK_STEP_MS: i64 = 5_000;
 const SEEK_BIG_STEP_MS: i64 = 15_000;
@@ -52,6 +61,8 @@ const NOTICE_TIME: Duration = Duration::from_secs(4);
 const CACHE_SIZE: usize = 24;
 /// "Previous" this far into a song starts it over, as in Spotify.
 const RESTART_AFTER_MS: u32 = 3_000;
+/// `[` this far into a lyric line starts the line over.
+const LINE_AGAIN_MS: u32 = 1_500;
 /// Songs remembered for an instant "previous".
 const HISTORY_SIZE: usize = 30;
 /// A new theme's layout fades in over this long…
@@ -73,6 +84,8 @@ const IDLE_FRAME: Duration = Duration::from_millis(250);
 pub const LYRIC_LEAD_MS: u32 = 250;
 /// Between frames while letters shuffle into place.
 const SHUFFLE_FRAME_MS: u32 = 60;
+/// Rows the mouse wheel moves by on a page.
+const SCROLL_ROWS: usize = 3;
 /// How long the cover cross-fade takes.
 pub const COVER_FADE: Duration = Duration::from_millis(540);
 /// Pop-ups fade in over the dimmed player...
@@ -96,6 +109,11 @@ pub enum Effect {
     Copy(String),
     SetTitle(String),
     SaveLook(Look),
+    SaveVideos(bool),
+    /// The lists last played from Ember, for the home screen.
+    SaveRecents(Vec<CatalogItem>),
+    /// Add songs to the listening history.
+    SaveListens(Vec<Listen>),
     /// Remember that this version's "what's new" was shown.
     MarkWelcomed,
 }
@@ -110,11 +128,6 @@ pub enum Panel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Overlay {
-    Search(Search),
-    Library {
-        filter: Input,
-        selected: usize,
-    },
     Devices {
         selected: usize,
     },
@@ -322,6 +335,14 @@ pub enum Control {
     Volume,
     /// The lyrics or the queue.
     Panel(Panel),
+    /// A row of the open page.
+    Row(usize),
+    /// A line of the lyrics: jump to it.
+    Lyric(usize),
+    /// A stretch of time on "Your listening".
+    Range(Range),
+    /// A list on the home screen.
+    Recent(usize),
     /// Whatever this key does.
     Key(KeyCode),
 }
@@ -400,6 +421,8 @@ pub enum ArtKind {
     Before,
     /// The song after, peeking out on the right.
     After,
+    /// A cover on a page.
+    Page,
 }
 
 /// Theme art to make: from this cover, on this background.
@@ -413,6 +436,8 @@ pub struct ArtJob {
 /// Theme art kept at once; a record is a couple of hundred images, so few
 /// are kept.
 const ART_CACHE: usize = 6;
+/// Covers from pages kept beside those: small, and flicked through.
+const PAGE_ART_CACHE: usize = 10;
 
 /// A cover to encode for the terminal.
 pub struct CoverJob {
@@ -437,6 +462,8 @@ pub struct Hits {
     pub controls: Vec<(Rect, Control)>,
     /// The cell size the cover should be encoded at.
     pub cover: Option<Size>,
+    /// The cell size the song's video should be made at.
+    pub video: Option<Size>,
     /// The cell size the logo should be encoded at.
     pub logo: Option<Size>,
 }
@@ -455,6 +482,28 @@ pub struct App {
     pub playlists: Option<Vec<CatalogItem>>,
     /// Why the playlists didn't load, shown in the library.
     pub playlists_error: Option<String>,
+    playlists_at: Option<Instant>,
+    /// The pages open over the player, the one on screen last.
+    pub pages: Vec<Page>,
+    /// When the open page appeared.
+    pub page_since: Option<Instant>,
+    /// When its selection last moved.
+    page_moved: Option<Instant>,
+    /// Pictures asked for by pages, so a missing one isn't asked for twice.
+    page_art_asked: HashSet<String>,
+    pub listings: Listings,
+    /// The lists last played from Ember, newest first.
+    pub recents: Vec<CatalogItem>,
+    /// The listening history, oldest first.
+    listens: Vec<Listen>,
+    /// Whether the history is kept at all.
+    pub history_on: bool,
+    /// Listening today (ms) and days in a row, for the home screen.
+    pub summary: (u64, u32),
+    /// The song's looping video.
+    video: Option<VideoState>,
+    pub videos_on: bool,
+    video_sign_in_shown: bool,
     pub cover: Option<CoverState>,
     pub covers_enabled: bool,
     /// The terminal shows real images (kitty, sixel or iTerm2 graphics).
@@ -506,6 +555,9 @@ pub struct App {
     accent: AccentFade,
     /// The album's second tone, gliding with the accent.
     secondary: AccentFade,
+    /// The colours of the song that plays, for when a page with colours of
+    /// its own closes.
+    song_colours: (Rgb, Rgb),
     muted_volume: Option<u8>,
     cover_cache: Cache<Arc<Cover>>,
     lyrics_cache: Cache<Lyrics>,
@@ -537,6 +589,19 @@ impl App {
             notice: None,
             playlists: None,
             playlists_error: None,
+            playlists_at: None,
+            pages: Vec::new(),
+            page_since: None,
+            page_moved: None,
+            page_art_asked: HashSet::new(),
+            listings: Listings::default(),
+            recents: Vec::new(),
+            listens: Vec::new(),
+            history_on: true,
+            summary: (0, 0),
+            video: None,
+            videos_on: true,
+            video_sign_in_shown: false,
             cover: None,
             covers_enabled,
             graphics: false,
@@ -568,6 +633,7 @@ impl App {
             paint_background,
             accent: AccentFade::new(DEFAULT_ACCENT),
             secondary: AccentFade::new(theme::default_secondary(DEFAULT_ACCENT)),
+            song_colours: (DEFAULT_ACCENT, theme::default_secondary(DEFAULT_ACCENT)),
             muted_volume: None,
             cover_cache: Cache::default(),
             lyrics_cache: Cache::default(),
@@ -587,6 +653,7 @@ impl App {
         let accent = self.accent.current(now);
         // Glass draws on the blurred cover: fade text towards its middle.
         if self.look == Look::Glass
+            && self.pages.is_empty()
             && self.paint_background
             && self.in_player()
             && let Some(cover) = &self.cover
@@ -631,6 +698,19 @@ impl App {
 
     /// Glide to a new accent and second tone.
     fn set_colours(&mut self, accent: Rgb, secondary: Rgb, now: Instant) {
+        self.song_colours = (accent, secondary);
+        self.follow_colours(now);
+    }
+
+    /// Glide to the colours of what's on screen: an opened list's own, or
+    /// the song's.
+    fn follow_colours(&mut self, now: Instant) {
+        let list = matches!(self.page(), Some(Page::List(_)))
+            .then(|| self.page_art())
+            .flatten()
+            .and_then(|url| self.cover_cache.get(&url))
+            .map(|c| (c.accent.unwrap_or(DEFAULT_ACCENT), c.secondary));
+        let (accent, secondary) = list.unwrap_or(self.song_colours);
         self.accent.set(accent, now);
         self.secondary.set(secondary, now);
     }
@@ -680,12 +760,11 @@ impl App {
             self.overlay_motion.closing = None;
         }
         let selected = match &self.overlay {
-            Some(Overlay::Search(s)) if !s.results.is_empty() => Some(s.selected),
-            Some(Overlay::Library { selected, .. }) => Some(*selected),
             Some(Overlay::Devices { selected }) => Some(*selected),
             Some(Overlay::Themes { selected, .. }) => Some(*selected),
             Some(Overlay::Palette { selected, .. }) => Some(*selected),
-            _ => None,
+            Some(_) => None,
+            None => self.page_selected(),
         };
         self.highlight.follow(selected, now);
     }
@@ -697,10 +776,11 @@ impl App {
         } else {
             self.next_playback_change(now)
         };
-        let search = match &self.overlay {
-            Some(Overlay::Search(s)) => s.due,
+        let search = match self.page() {
+            Some(Page::Search(s)) => s.due,
             _ => None,
         };
+        let picture = self.page_art_due();
         let notice = self.notice.as_ref().map(|n| {
             // Wake for the fade-out, then for the end.
             let fade = n.until.checked_sub(NOTICE_FADE_OUT).unwrap_or(n.until);
@@ -715,7 +795,10 @@ impl App {
             }
             _ => None,
         };
-        [frame, search, notice, sleep].into_iter().flatten().min()
+        [frame, search, picture, notice, sleep]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// While a song plays and nothing else moves: the moment something on
@@ -742,7 +825,9 @@ impl App {
             let into = (position + step / 2) % step;
             wait = wait.min(step - into);
         }
-        if let (Lyrics::Synced(lines), Panel::Lyrics) = (&self.lyrics, self.panel) {
+        if let (Lyrics::Synced(lines), Panel::Lyrics, true) =
+            (&self.lyrics, self.panel, self.pages.is_empty())
+        {
             let lead = position.saturating_add(LYRIC_LEAD_MS);
             if Lyrics::shuffling(lines, lead) {
                 wait = wait.min(SHUFFLE_FRAME_MS);
@@ -757,13 +842,15 @@ impl App {
     }
 
     fn is_animating(&self, now: Instant) -> bool {
-        let logo_visible = !self.in_player() || self.playback.track.is_none();
+        let logo_visible =
+            !self.in_player() || (self.playback.track.is_none() && self.pages.is_empty());
         // Playing animates only the themes with moving pictures; otherwise
         // the loop wakes exactly when something changes.
-        let moving = self.in_player()
-            && ((self.look == Look::Wave
-                && self.playback.track.is_some()
-                && (self.playback.is_moving() || !self.bars.at_rest()))
+        let moving = self.shows_theme()
+            && ((self.has_video() && self.playback.is_playing())
+                || (self.look == Look::Wave
+                    && self.playback.track.is_some()
+                    && (self.playback.is_moving() || !self.bars.at_rest()))
                 || (matches!(self.look, Look::Aurora | Look::Horizon)
                     && self.playback.is_playing())
                 || (matches!(self.look, Look::Cassette | Look::Valley)
@@ -777,7 +864,10 @@ impl App {
             || self.accent.is_animating(now)
             || self.cover.as_ref().is_some_and(|c| c.fading(now))
             || self.fade_in_level(now).is_some()
-            || self.lyric_cursor.progress(now) < 1.0
+            || (self.pages.is_empty() && self.lyric_cursor.progress(now) < 1.0)
+            || self
+                .heading_since()
+                .is_some_and(|at| now.saturating_duration_since(at) < HEADING_SETTLES)
             || (self.in_player() && self.playback.is_gliding(now))
             || self.overlay_motion.is_animating(now)
             || self.highlight.is_animating(now)
@@ -792,14 +882,37 @@ impl App {
                     | ConnectionState::WaitingForBrowser { .. }
                     | ConnectionState::Reconnecting { .. }
             )
-            || matches!(&self.overlay, Some(Overlay::Search(s)) if s.loading)
-            || matches!(&self.overlay, Some(Overlay::Library { .. })
-                if self.playlists.is_none() && self.playlists_error.is_none())
+            || match self.page() {
+                Some(Page::Search(s)) => s.loading,
+                Some(Page::Library(_)) => {
+                    self.playlists.is_none() && self.playlists_error.is_none()
+                }
+                Some(Page::List(l)) => self.listings.is_loading(&l.item.uri),
+                _ => false,
+            }
+    }
+
+    /// Whether the player's own theme is on screen, not a page.
+    fn shows_theme(&self) -> bool {
+        self.in_player() && self.pages.is_empty()
+    }
+
+    /// When the open page's heading started to settle.
+    fn heading_since(&self) -> Option<Instant> {
+        self.page_since.filter(|_| !self.pages.is_empty())
+    }
+
+    /// How the letters of the open page's heading look right now.
+    pub fn page_settle(&self, now: Instant) -> Settle {
+        let level = self.heading_since().map_or(1.0, |at| {
+            now.saturating_duration_since(at).as_secs_f32() / HEADING_SETTLES.as_secs_f32()
+        });
+        Settle::new(level, self.shuffle_tick(now))
     }
 
     /// Timers: search debounce and notice expiry.
     pub fn on_tick(&mut self, now: Instant) {
-        if let Some(Overlay::Search(search)) = &mut self.overlay
+        if let Some(Page::Search(search)) = self.pages.last_mut()
             && search.due.is_some_and(|due| due <= now)
         {
             search.due = None;
@@ -809,6 +922,7 @@ impl App {
                 self.effects.push(Effect::Engine(Command::Search(query)));
             }
         }
+        self.fetch_page_art(now);
         if self.notice.as_ref().is_some_and(|n| n.until <= now) {
             self.notice = None;
         }
@@ -839,20 +953,37 @@ impl App {
             }
             Event::ClientId { custom } => self.custom_client_id = custom,
             Event::SearchResults { query, items } => {
-                if let Some(Overlay::Search(search)) = &mut self.overlay
+                if let Some(Page::Search(search)) = self.pages.last_mut()
                     && search.input.trimmed() == query
                 {
                     search.results = items;
                     search.shown_query = query;
                     search.selected = 0;
                     search.loading = false;
+                    self.page_moved = Some(now);
                 }
             }
             Event::Playlists(items) => {
                 self.playlists_error = None;
                 self.playlists = Some(items);
+                self.playlists_at = Some(now);
+                self.page_moved = Some(now);
             }
-            Event::PlaylistsFailed(message) => self.playlists_error = Some(message),
+            Event::PlaylistsFailed(message) => {
+                self.playlists_at = None;
+                // Last time's playlists still work: a toast is enough.
+                if self.playlists.is_some() {
+                    self.error(message.clone(), now);
+                }
+                self.playlists_error = Some(message);
+            }
+            Event::Listing { offset, listing } => {
+                self.on_listing(offset, listing, now);
+                self.follow_colours(now);
+            }
+            Event::ListingFailed { uri, message } => self.on_listing_failed(uri, message, now),
+            Event::Recent(listens) => self.on_recent(listens),
+            Event::Video { uri, video } => self.on_video(&uri, video, now),
             Event::Queue(mut tracks) => {
                 // Asked for right after a skip, Spotify may still list the
                 // song now showing as next. Keep only what comes after it.
@@ -890,6 +1021,8 @@ impl App {
             ConnectionState::SignedOut { message } => {
                 self.username = None;
                 self.playlists = None;
+                self.playlists_at = None;
+                self.listings = Listings::default();
                 // Kept on the sign-in screen, not a toast that's easy to miss.
                 if message.is_some() {
                     self.sign_in_error = message.clone();
@@ -905,7 +1038,9 @@ impl App {
             self.playback = Playback::default();
             self.playback.volume = volume;
             self.on_track_changed(now);
-            // Pop-ups that need a connection make no sense on the sign-in screen.
+            // Pages and pop-ups that need a connection make no sense on the
+            // sign-in screen.
+            self.close_pages(now);
             if !matches!(
                 self.overlay,
                 Some(Overlay::ClientId { .. } | Overlay::Help | Overlay::Welcome)
@@ -998,7 +1133,7 @@ impl App {
     }
 
     fn on_track_changed(&mut self, now: Instant) {
-        if self.playback.track.is_some() && self.in_player() {
+        if self.playback.track.is_some() && self.shows_theme() {
             // A theme fade already running carries on; otherwise fade the
             // new song's words in.
             if self.fade_in_level(now).is_none() {
@@ -1016,6 +1151,7 @@ impl App {
             }
             q
         });
+        self.want_video();
         let Some(track) = self.playback.track.clone() else {
             self.liked = None;
             self.cover = None;
@@ -1127,6 +1263,9 @@ impl App {
                     return;
                 };
                 self.cover_cache.put(url.clone(), cover.clone());
+                self.page_art_asked.remove(&url);
+                // An opened list's cover brings its colours.
+                self.follow_colours(now);
                 if current_art.as_deref() == Some(&url) {
                     self.show_cover(url, cover, now);
                 }
@@ -1164,11 +1303,7 @@ impl App {
                     if self.art.insert(key.clone(), frames).is_none() {
                         self.art_order.push_back(key);
                     }
-                    while self.art_order.len() > ART_CACHE {
-                        if let Some(old) = self.art_order.pop_front() {
-                            self.art.remove(&old);
-                        }
-                    }
+                    self.trim_art();
                 }
             }
             Loaded::Logo { size, frames } => {
@@ -1179,6 +1314,7 @@ impl App {
                     self.logo.encoded = Some((size, frames));
                 }
             }
+            Loaded::Video { job, pictures } => self.on_video_loaded(job, pictures, now),
             Loaded::Lyrics { uri, lyrics } => {
                 if self.lyrics_loading.as_ref() == Some(&uri) {
                     self.lyrics_loading = None;
@@ -1187,6 +1323,20 @@ impl App {
                     self.lyrics = lyrics.clone();
                 }
                 self.lyrics_cache.put(uri, lyrics);
+            }
+        }
+    }
+
+    /// Let go of the oldest theme art and page covers, each kind on its own:
+    /// flicking through a library mustn't cost Vinyl its record.
+    fn trim_art(&mut self) {
+        for (pages, most) in [(false, ART_CACHE), (true, PAGE_ART_CACHE)] {
+            let is_kind = |k: &ArtKey| (k.kind == ArtKind::Page) == pages;
+            while self.art_order.iter().filter(|k| is_kind(k)).count() > most {
+                let oldest = self.art_order.iter().position(is_kind);
+                if let Some(old) = oldest.and_then(|at| self.art_order.remove(at)) {
+                    self.art.remove(&old);
+                }
             }
         }
     }
@@ -1308,14 +1458,8 @@ impl App {
     fn on_key(&mut self, key: KeyEvent, now: Instant) {
         let typing = matches!(
             self.overlay,
-            Some(
-                Overlay::Search(_)
-                    | Overlay::Library { .. }
-                    | Overlay::Link { .. }
-                    | Overlay::ClientId { .. }
-                    | Overlay::Palette { .. }
-            )
-        );
+            Some(Overlay::Link { .. } | Overlay::ClientId { .. } | Overlay::Palette { .. })
+        ) || (self.overlay.is_none() && self.page_types());
         let key = keymap::shortcut(key, typing);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(key.code, KeyCode::Char('c')) {
@@ -1324,6 +1468,8 @@ impl App {
         }
         if self.overlay.is_some() {
             self.on_overlay_key(key, now);
+        } else if !self.pages.is_empty() {
+            self.on_page_key(key, now);
         } else if self.in_player() {
             // Keys changed in config.toml become the player's own keys.
             if let Some(key) = bindings::current().translate(key) {
@@ -1366,6 +1512,10 @@ impl App {
                 }),
                 now,
             ),
+            // On the home screen: the lists there.
+            KeyCode::Char(c @ '1'..='9')
+                if self.playback.track.is_none()
+                    && self.play_recent(usize::from(c as u8 - b'1')) => {}
             KeyCode::Char(c @ '0'..='9') => {
                 let fraction = f64::from(c.to_digit(10).unwrap_or(0)) / 10.0;
                 self.seek_fraction(fraction, now);
@@ -1384,8 +1534,14 @@ impl App {
                 self.command(Command::SetRepeat(mode));
             }
             KeyCode::Tab | KeyCode::BackTab => self.toggle_panel(now),
-            KeyCode::Char('/') => self.overlay = Some(Overlay::Search(Search::default())),
-            KeyCode::Char('l') => self.open_library(),
+            KeyCode::Char('/') => self.open_search(now),
+            KeyCode::Char('l') => self.open_library(now),
+            KeyCode::Char('h') => self.open_listening(now),
+            KeyCode::Char('a') => self.open_this_album(now),
+            KeyCode::Char('A') => self.open_this_artist(now),
+            KeyCode::Char('v') => self.toggle_videos(now),
+            KeyCode::Char('[') => self.jump_line(false, now),
+            KeyCode::Char(']') => self.jump_line(true, now),
             KeyCode::Char('d') => {
                 let selected = self.devices.iter().position(|d| d.is_active).unwrap_or(0);
                 self.overlay = Some(Overlay::Devices { selected });
@@ -1403,6 +1559,8 @@ impl App {
             KeyCode::Char('g') | KeyCode::Home => self.command(Command::PlayFromStart),
             KeyCode::Char('?') | KeyCode::F(1) => self.overlay = Some(Overlay::Help),
             KeyCode::Char('t') => {
+                // Its preview is the player.
+                self.close_pages(now);
                 let selected = Look::ALL.iter().position(|l| *l == self.look).unwrap_or(0);
                 self.overlay = Some(Overlay::Themes {
                     selected,
@@ -1411,7 +1569,12 @@ impl App {
             }
             KeyCode::Char('f') => self.toggle_like(now),
             KeyCode::Char('z') => self.cycle_sleep(now),
-            KeyCode::Char('X') => self.command(Command::SignOut),
+            KeyCode::Char('X') => {
+                // The next account has lists of its own.
+                self.recents.clear();
+                self.effects.push(Effect::SaveRecents(Vec::new()));
+                self.command(Command::SignOut);
+            }
             KeyCode::Char('E') => self.command(Command::SignInPlayer),
             _ => {}
         }
@@ -1490,7 +1653,6 @@ impl App {
             self.close_overlay(now);
             return;
         }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let typing = !matches!(overlay, Overlay::Themes { .. } | Overlay::Devices { .. });
         let moves = Move::of(key, typing);
 
@@ -1509,6 +1671,7 @@ impl App {
                 } else if matches!(key.code, KeyCode::Enter | KeyCode::Char('t')) {
                     self.close_overlay(now);
                     self.effects.push(Effect::SaveLook(self.look));
+                    self.want_video();
                     let name = self.look.name();
                     self.info(format!("{name} theme saved."), now);
                 } else if key.code == KeyCode::Char('q') {
@@ -1516,9 +1679,9 @@ impl App {
                 }
             }
             Overlay::Help | Overlay::Welcome => {
-                if key.code == KeyCode::Char('v') && *overlay == Overlay::Welcome {
+                if key.code == KeyCode::Char('l') && *overlay == Overlay::Welcome {
                     self.close_overlay(now);
-                    self.run_action(Action::Theme(Look::Valley), now);
+                    self.open_library(now);
                 } else if key.code == KeyCode::Char(':') {
                     self.close_overlay(now);
                     self.open_palette();
@@ -1536,39 +1699,6 @@ impl App {
                         self.run_action(entry.action, now);
                     }
                 } else if input.handle(key) {
-                    *selected = 0;
-                }
-            }
-            Overlay::Search(search) => {
-                let count = search.results.len();
-                if let Some(moves) = moves {
-                    search.selected = moves.from(search.selected, count);
-                } else if key.code == KeyCode::Enter {
-                    if let Some(item) = search.results.get(search.selected).cloned() {
-                        self.play_item(&item, now);
-                    }
-                } else if key.code == KeyCode::Tab || (ctrl && key.code == KeyCode::Char('a')) {
-                    if let Some(item) = search.results.get(search.selected).cloned() {
-                        self.enqueue(&item, now);
-                    }
-                } else if search.input.handle(key) {
-                    search.due = Some(now + SEARCH_DEBOUNCE);
-                    if search.input.trimmed().is_empty() {
-                        search.results.clear();
-                        search.shown_query.clear();
-                        search.loading = false;
-                    }
-                }
-            }
-            Overlay::Library { filter, selected } => {
-                let items = filtered(self.playlists.as_deref().unwrap_or_default(), filter);
-                if let Some(moves) = moves {
-                    *selected = moves.from(*selected, items.len());
-                } else if key.code == KeyCode::Enter {
-                    if let Some(item) = items.get(*selected).map(|i| (*i).clone()) {
-                        self.play_item(&item, now);
-                    }
-                } else if filter.handle(key) {
                     *selected = 0;
                 }
             }
@@ -1622,15 +1752,8 @@ impl App {
 
     fn on_paste(&mut self, text: &str, now: Instant) {
         let in_player = self.in_player();
+        let typing = self.page_types() && SpotifyLink::parse(text).is_err();
         match &mut self.overlay {
-            Some(Overlay::Search(search)) => {
-                search.input.paste(text);
-                search.due = Some(now + SEARCH_DEBOUNCE);
-            }
-            Some(Overlay::Library { filter, selected }) => {
-                filter.paste(text);
-                *selected = 0;
-            }
             Some(Overlay::Link { input, error }) => {
                 input.paste(text);
                 *error = None;
@@ -1640,6 +1763,14 @@ impl App {
                 *error = None;
             }
             Some(_) => {}
+            // A link pasted anywhere plays; other text goes where it's typed.
+            None if typing => self.edit(
+                |input| {
+                    input.paste(text);
+                    true
+                },
+                now,
+            ),
             // Pasting a Spotify link straight into the player plays it.
             None if in_player => match SpotifyLink::parse(text) {
                 Ok(link) => {
@@ -1681,18 +1812,22 @@ impl App {
                 let up = mouse.kind == MouseEventKind::ScrollUp;
                 let moves = if up { Move::Up } else { Move::Down };
                 match &mut self.overlay {
-                    Some(Overlay::Search(s)) => {
-                        s.selected = moves.from(s.selected, s.results.len())
-                    }
                     Some(Overlay::Devices { selected }) => {
                         *selected = moves.from(*selected, self.devices.len())
                     }
-                    Some(Overlay::Library { filter, selected }) => {
-                        let n =
-                            filtered(self.playlists.as_deref().unwrap_or_default(), filter).len();
-                        *selected = moves.from(*selected, n);
-                    }
                     Some(_) => {}
+                    None if !self.pages.is_empty() => {
+                        // Three rows at a time, without wrapping round.
+                        if let Some(at) = self.page_selected() {
+                            let last = self.page_rows().len().max(1) - 1;
+                            let to = if up {
+                                at.saturating_sub(SCROLL_ROWS)
+                            } else {
+                                (at + SCROLL_ROWS).min(last.max(at))
+                            };
+                            self.select_row(to, now);
+                        }
+                    }
                     None if in_player => self.change_volume(if up { 2 } else { -2 }),
                     None => {}
                 }
@@ -1869,7 +2004,28 @@ impl App {
                 self.muted_volume = None;
                 self.set_volume(percent);
             }
+            // The chosen row opens or plays; another one is chosen first.
+            Control::Row(row) => {
+                if self.page_selected() == Some(row) {
+                    self.use_row(now);
+                } else {
+                    self.select_row(row, now);
+                }
+            }
+            Control::Lyric(line) => {
+                if let Lyrics::Synced(lines) = &self.lyrics
+                    && let Some((at, _)) = lines.get(line)
+                {
+                    let ms = self.playback.seek(i64::from(*at), now);
+                    self.command(Command::Seek(ms));
+                }
+            }
+            Control::Range(range) => self.show_range(range, now),
+            Control::Recent(index) => {
+                self.play_recent(index);
+            }
             Control::Panel(panel) => {
+                self.close_pages(now);
                 if self.panel != panel {
                     self.toggle_panel(now);
                 }
@@ -1947,6 +2103,33 @@ impl App {
         }
     }
 
+    /// Go to the lyric line after this one, or back to the start of this
+    /// one (and from there to the one before).
+    fn jump_line(&mut self, forward: bool, now: Instant) {
+        let Lyrics::Synced(lines) = &self.lyrics else {
+            self.info("This song has no timed lyrics to jump through.".into(), now);
+            return;
+        };
+        let position = self.playback.position(now);
+        let target = if forward {
+            lines.iter().map(|(at, _)| *at).find(|at| *at > position)
+        } else {
+            let before = position.saturating_sub(LINE_AGAIN_MS);
+            Some(
+                lines
+                    .iter()
+                    .rev()
+                    .map(|(at, _)| *at)
+                    .find(|at| *at < before)
+                    .unwrap_or(0),
+            )
+        };
+        if let Some(at) = target {
+            let ms = self.playback.seek(i64::from(at), now);
+            self.command(Command::Seek(ms));
+        }
+    }
+
     fn toggle_panel(&mut self, now: Instant) {
         self.panel_since = Some(now);
         self.panel = match self.panel {
@@ -1970,30 +2153,16 @@ impl App {
         match action {
             Action::Key(code) => self.on_player_key(KeyEvent::from(code), now),
             Action::Theme(look) => {
+                self.close_pages(now);
                 if self.look != look {
                     self.look = look;
                     self.fade_in = Some((now, LOOK_FADE));
                 }
+                self.want_video();
                 self.effects.push(Effect::SaveLook(look));
                 self.info(format!("{} theme saved.", look.name()), now);
             }
         }
-    }
-
-    fn open_library(&mut self) {
-        // Always refresh: playlists change in other apps.
-        self.playlists_error = None;
-        self.command(Command::LoadPlaylists);
-        self.overlay = Some(Overlay::Library {
-            filter: Input::default(),
-            selected: 0,
-        });
-    }
-
-    fn play_item(&mut self, item: &CatalogItem, now: Instant) {
-        self.close_overlay(now);
-        self.playback.status = PlayStatus::Loading;
-        self.command(Command::PlayUri(item.uri.clone()));
     }
 
     fn enqueue(&mut self, item: &CatalogItem, now: Instant) {
@@ -2029,15 +2198,6 @@ impl App {
             until: now + NOTICE_TIME + extra,
         });
     }
-}
-
-/// Library entries matching the filter, case-insensitively.
-pub fn filtered<'a>(items: &'a [CatalogItem], filter: &Input) -> Vec<&'a CatalogItem> {
-    let needle = filter.trimmed().to_lowercase();
-    items
-        .iter()
-        .filter(|i| needle.is_empty() || i.name.to_lowercase().contains(&needle))
-        .collect()
 }
 
 /// Moving the highlight in a list.
@@ -2089,7 +2249,7 @@ impl Move {
 /// picture changes, so no frame is shown twice or skipped.
 fn next_frame(app: &App, now: Instant) -> Instant {
     if app.look == Look::Vinyl
-        && app.in_player()
+        && app.shows_theme()
         && app.logo_animated
         && frame_interval(app, now) == vinyl_frame_time()
         && let Some(wait) = app.spin.until_step(
@@ -2121,8 +2281,9 @@ fn vinyl_frame_time() -> Duration {
 /// Redraw often enough for smooth motion, but no more.
 fn frame_interval(app: &App, now: Instant) -> Duration {
     // Colour and cover fades get a smooth frame rate; the rest is calmer.
-    let playing = app.playback.is_playing() && app.in_player();
-    if app.lyric_cursor.progress(now) < 1.0
+    let theme = app.shows_theme();
+    let playing = app.playback.is_playing() && theme;
+    if (theme && app.lyric_cursor.progress(now) < 1.0)
         || app.notice.as_ref().is_some_and(|n| n.fading(now))
         || app.overlay_motion.is_animating(now)
         || app.highlight.is_animating(now)
@@ -2137,10 +2298,10 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
     {
         // Whole-screen colour changes: 30 a second keeps the output modest.
         Duration::from_millis(33)
-    } else if app.look == Look::Wave && app.in_player() {
+    } else if app.look == Look::Wave && theme {
         // The bars, like cava: 60 frames a second, a small area to redraw.
         Duration::from_millis(16)
-    } else if app.look == Look::Cassette && app.in_player() && app.spin.is_moving(now) {
+    } else if app.look == Look::Cassette && theme && app.spin.is_moving(now) {
         // The reels: smooth, and only the window changes.
         Duration::from_millis(33)
     } else if matches!(app.overlay, Some(Overlay::Welcome)) {
@@ -2149,18 +2310,17 @@ fn frame_interval(app: &App, now: Instant) -> Duration {
     } else if playing && app.look == Look::Horizon {
         // The grid rolls towards you: smooth, at 30 frames a second.
         Duration::from_millis(33)
-    } else if app.look == Look::Valley && app.in_player() && app.spin.is_moving(now) {
+    } else if playing && app.has_video() {
+        // The song's video: a picture a tick.
+        Duration::from_millis(u64::from(super::video::FRAME_MS))
+    } else if app.look == Look::Valley && theme && app.spin.is_moving(now) {
         // The valley goes by slowly, a whole screen of characters at a
         // time: 12 frames a second look right and stay light.
         Duration::from_millis(83)
     } else if playing && app.look == Look::Aurora {
         // The sky drifts slowly; 15 frames a second is plenty.
         Duration::from_millis(66)
-    } else if app.look == Look::Vinyl
-        && app.in_player()
-        && app.logo_animated
-        && app.spin.is_moving(now)
-    {
+    } else if app.look == Look::Vinyl && theme && app.logo_animated && app.spin.is_moving(now) {
         // One frame of the record per tick, 24 a second.
         vinyl_frame_time()
     } else if app.playback.is_playing() && app.overlay.is_none() {
@@ -2252,7 +2412,7 @@ mod tests {
         // In the search window g is a letter; home and ctrl+g move.
         press(&mut app, KeyCode::Char('/'));
         press(&mut app, KeyCode::Char('g'));
-        let Some(Overlay::Search(search)) = &mut app.overlay else {
+        let Some(Page::Search(search)) = app.pages.last_mut() else {
             panic!("search is open");
         };
         assert_eq!(search.input.text, "g");
@@ -2262,13 +2422,13 @@ mod tests {
                 uri: "spotify:track:a".into(),
                 name: "Song".into(),
                 detail: "Artist".into(),
-                duration_ms: None,
+                ..CatalogItem::default()
             };
             3
         ];
         search.selected = 2;
         press(&mut app, KeyCode::Home);
-        let Some(Overlay::Search(search)) = &app.overlay else {
+        let Some(Page::Search(search)) = app.page() else {
             panic!("search is still open");
         };
         assert_eq!((search.selected, search.input.text.as_str()), (0, "g"));
@@ -2283,6 +2443,28 @@ mod tests {
             art_url: Some(format!("https://img/{uri}")),
             ..TrackInfo::default()
         }
+    }
+
+    #[test]
+    fn lyric_keys_jump_from_line_to_line() {
+        let mut app = connected();
+        let track = Event::Playback(PlaybackUpdate::Track(track("spotify:track:a")));
+        app.on_engine(track, Instant::now());
+        let lines = [10_000, 20_000, 30_000].map(|at| (at, "la".to_owned()));
+        app.lyrics = Lyrics::Synced(lines.to_vec());
+        let jump = |app: &mut App, key| {
+            app.take_effects();
+            press(app, KeyCode::Char(key));
+            match app.take_effects()[..] {
+                [Effect::Engine(Command::Seek(ms))] => Some(ms),
+                _ => None,
+            }
+        };
+        assert_eq!(jump(&mut app, ']'), Some(10_000));
+        assert_eq!(jump(&mut app, ']'), Some(20_000));
+        assert_eq!(jump(&mut app, ']'), Some(30_000));
+        assert_eq!(jump(&mut app, ']'), None, "no line after the last");
+        assert_eq!(jump(&mut app, '['), Some(20_000));
     }
 
     #[test]
@@ -2468,7 +2650,7 @@ mod tests {
             press(&mut app, KeyCode::Char(c));
         }
         press(&mut app, KeyCode::Enter);
-        assert!(matches!(app.overlay, Some(Overlay::Search(_))));
+        assert!(matches!(app.page(), Some(Page::Search(_))));
     }
 
     #[test]
@@ -2558,7 +2740,7 @@ mod tests {
         // ظ is /, which opens search; Arabic typed there stays Arabic.
         press(&mut app, KeyCode::Char('ظ'));
         press(&mut app, KeyCode::Char('م'));
-        let Some(Overlay::Search(search)) = &app.overlay else {
+        let Some(Page::Search(search)) = app.page() else {
             panic!("search should be open");
         };
         assert_eq!(search.input.text, "م");
@@ -2596,6 +2778,7 @@ mod tests {
             name: "Dancing Queen".into(),
             detail: "ABBA".into(),
             duration_ms: Some(1),
+            ..CatalogItem::default()
         };
         app.on_engine(
             Event::SearchResults {
@@ -2604,7 +2787,7 @@ mod tests {
             },
             Instant::now(),
         );
-        let Some(Overlay::Search(search)) = &app.overlay else {
+        let Some(Page::Search(search)) = app.page() else {
             panic!("search closed")
         };
         assert!(search.results.is_empty());
@@ -2823,7 +3006,7 @@ mod tests {
         app.on_terminal(click(32), Instant::now());
         assert_eq!(app.panel, Panel::Queue);
         app.on_terminal(click(42), Instant::now());
-        assert!(matches!(app.overlay, Some(Overlay::Search(_))));
+        assert!(matches!(app.page(), Some(Page::Search(_))));
     }
 
     #[test]

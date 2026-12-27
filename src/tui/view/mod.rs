@@ -3,9 +3,11 @@
 //! and cover encoding).
 
 mod horizon;
+mod listening;
 mod logo;
 mod lyrics;
 mod overlay;
+mod pages;
 mod player;
 mod scene;
 mod sign_in;
@@ -25,7 +27,7 @@ use ratatui::{
 };
 
 use super::{
-    app::{App, Control, NoticeKind, Overlay, Panel, SleepTimer},
+    app::{App, Control, NoticeKind, Overlay, Page, Panel, SleepTimer},
     color::Rgb,
     theme::Theme,
 };
@@ -47,7 +49,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     frame.render_widget(Block::new().style(theme.background()), area);
     app.hits = Default::default();
     if app.in_player() && area.width >= MIN_WIDTH && area.height >= MIN_HEIGHT {
-        player::backdrop(frame, app, &theme, area, now);
+        if app.page().is_some() {
+            pages::backdrop(frame, app, &theme, area);
+        } else {
+            player::backdrop(frame, app, &theme, area, now);
+        }
     }
     if !app.in_player() && area.width >= MIN_WIDTH && area.height >= MIN_HEIGHT {
         valley::backdrop(frame, app, &theme, area, now);
@@ -88,7 +94,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     app.scene = theme.bg.map(|_| frame.buffer_mut().clone());
 
     draw_header(frame, app, &theme, header, now);
-    if app.in_player() {
+    if app.in_player() && app.page().is_some() {
+        pages::draw(frame, app, &theme, body, now);
+    } else if app.in_player() {
         player::draw(frame, app, &theme, body, now);
     } else {
         sign_in::draw(frame, app, &theme, body, now);
@@ -268,7 +276,7 @@ fn fade_in(frame: &mut Frame, theme: &Theme, area: Rect, t: f32) {
 
 /// From this width the header has the navigation (and the panel no longer
 /// needs its own tabs).
-const NAV_WIDTH: u16 = 100;
+const NAV_WIDTH: u16 = 112;
 
 /// Whether the header shows the navigation in this window.
 fn has_nav(window: Rect) -> bool {
@@ -349,7 +357,8 @@ fn draw_header(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now:
 /// The places to go, with a white pill around the one you're in.
 fn nav_pill(app: &App, theme: &Theme) -> Vec<(Span<'static>, Option<Control>)> {
     let open = |f: fn(&Overlay) -> bool| app.overlay.as_ref().is_some_and(f);
-    let free = app.overlay.is_none() && app.playback.track.is_some();
+    let on = |f: fn(&Page) -> bool| app.overlay.is_none() && app.page().is_some_and(f);
+    let free = app.overlay.is_none() && app.page().is_none() && app.playback.track.is_some();
     let key = |c: char| Control::Key(KeyCode::Char(c));
     let items = [
         (
@@ -362,15 +371,16 @@ fn nav_pill(app: &App, theme: &Theme) -> Vec<(Span<'static>, Option<Control>)> {
             free && app.panel == Panel::Queue,
             Control::Panel(Panel::Queue),
         ),
-        (
-            "search",
-            open(|o| matches!(o, Overlay::Search(_))),
-            key('/'),
-        ),
+        ("search", on(|p| matches!(p, Page::Search(_))), key('/')),
         (
             "library",
-            open(|o| matches!(o, Overlay::Library { .. })),
+            on(|p| matches!(p, Page::Library(_) | Page::List(_))),
             key('l'),
+        ),
+        (
+            "listening",
+            on(|p| matches!(p, Page::Listening(_))),
+            key('h'),
         ),
         (
             "themes",
@@ -424,12 +434,47 @@ fn draw_parts(
     frame.render_widget(Paragraph::new(line), area);
 }
 
+/// What the keys do on the open page.
+fn page_keys(app: &App) -> &'static [(&'static str, &'static str)] {
+    match app.page() {
+        Some(Page::Library(_)) => &[
+            ("enter", "open"),
+            ("tab", "play"),
+            ("ctrl+s", "shuffle"),
+            ("type", "to filter"),
+            ("esc", "back"),
+        ],
+        Some(Page::Search(_)) => &[
+            ("enter", "play or open"),
+            ("tab", "add to queue"),
+            ("↑↓", "choose"),
+            ("esc", "back"),
+        ],
+        Some(Page::List(_)) => &[
+            ("enter", "play from here"),
+            ("tab", "add to queue"),
+            ("ctrl+s", "shuffle all"),
+            ("type", "to filter"),
+            ("esc", "back"),
+        ],
+        Some(Page::Listening(_)) => &[
+            ("←→", "time"),
+            ("↑↓", "songs"),
+            ("enter", "play"),
+            ("esc", "back"),
+        ],
+        None => &[],
+    }
+}
+
 /// The prompt bar at the bottom: a dark pill with the keys for right now.
 /// Clicking it opens the command palette.
 fn draw_footer(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let area = widgets::inset(area, 2, 0);
     let pairs: &[(&str, &str)] = if app.overlay.is_some() {
         &[("esc", "close")]
+    } else if app.in_player() && app.page().is_some() {
+        page_keys(app)
     } else if app.in_player() {
         &[
             (":", "any command"),
@@ -438,6 +483,7 @@ fn draw_footer(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             ("←→", "seek"),
             ("f", "like"),
             ("/", "search"),
+            ("l", "library"),
             ("t", "themes"),
             ("?", "help"),
         ]
@@ -615,6 +661,124 @@ mod tests {
                     terminal
                         .draw(|frame| super::draw(frame, &mut app, at))
                         .unwrap();
+                }
+            }
+        }
+    }
+
+    /// The full-screen pages draw at every size: empty, failed, loading and
+    /// full, with and without a song playing.
+    #[test]
+    fn pages_draw_at_every_size() {
+        use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyModifiers};
+
+        use crate::{
+            engine::{CatalogItem, CatalogKind, Listing},
+            history::Listen,
+        };
+        let press = |app: &mut App, code| {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            app.on_terminal(TermEvent::Key(key), Instant::now());
+        };
+        let list = CatalogItem {
+            kind: CatalogKind::Playlist,
+            uri: "spotify:playlist:p".into(),
+            name: "A playlist with quite a long name, ليالي الصحراء".into(),
+            detail: "me · 60 songs".into(),
+            ..CatalogItem::default()
+        };
+        let songs = (0..60).map(|n| CatalogItem {
+            uri: format!("spotify:track:{n}"),
+            name: format!("Song {n} أغنية"),
+            detail: "Someone, Someone Else".into(),
+            album: Some("Album".into()),
+            duration_ms: Some(200_000),
+            ..CatalogItem::default()
+        });
+        let listing = Listing {
+            uri: list.uri.clone(),
+            items: songs.collect(),
+            total: Some(90),
+            next: Some(60),
+            ..Listing::default()
+        };
+        let listens = (0..200).map(|n| Listen {
+            at: chrono::Local::now().timestamp() - n * 40_000,
+            ms: 180_000,
+            uri: format!("spotify:track:{}", n % 13),
+            title: format!("Song {}", n % 13),
+            artist: format!("Artist {}", n % 5),
+            ..Listen::default()
+        });
+        let listens: Vec<Listen> = listens.collect();
+        for (w, h) in [
+            (200, 60),
+            (150, 44),
+            (112, 30),
+            (96, 30),
+            (80, 24),
+            (50, 14),
+            (41, 12),
+            (30, 6),
+            (10, 3),
+        ] {
+            for full in [false, true] {
+                let now = Instant::now();
+                let mut app = App::new(false, true, true);
+                let connected = ConnectionState::Connected {
+                    username: "me".into(),
+                };
+                app.on_engine(Event::Connection(connected), now);
+                let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                let mut draw = |app: &mut App| {
+                    for step in 0..3 {
+                        let at = Instant::now() + Duration::from_millis(200 * step);
+                        terminal.draw(|f| super::draw(f, app, at)).unwrap();
+                    }
+                };
+                if full {
+                    let track = TrackInfo {
+                        uri: "spotify:track:3".into(),
+                        title: "Song 3".into(),
+                        duration_ms: 200_000,
+                        ..TrackInfo::default()
+                    };
+                    app.on_engine(Event::Playback(PlaybackUpdate::Track(track)), now);
+                    app.on_engine(Event::Playlists(vec![list.clone(); 40]), now);
+                    app.set_listens(listens.clone());
+                    app.recents = vec![list.clone(); 5];
+                }
+                draw(&mut app);
+                press(&mut app, KeyCode::Char('l'));
+                draw(&mut app);
+                press(&mut app, KeyCode::End);
+                draw(&mut app);
+                press(&mut app, KeyCode::Enter);
+                draw(&mut app);
+                if full {
+                    let listing = listing.clone();
+                    app.on_engine(Event::Listing { offset: 0, listing }, now);
+                    press(&mut app, KeyCode::PageDown);
+                } else {
+                    let (uri, message) = (list.uri.clone(), "It didn't work.".into());
+                    app.on_engine(Event::ListingFailed { uri, message }, now);
+                    app.on_engine(Event::PlaylistsFailed("No.".into()), now);
+                }
+                draw(&mut app);
+                press(&mut app, KeyCode::Esc);
+                press(&mut app, KeyCode::Esc);
+                press(&mut app, KeyCode::Char('/'));
+                draw(&mut app);
+                for c in "a much longer search than fits".chars() {
+                    press(&mut app, KeyCode::Char(c));
+                }
+                draw(&mut app);
+                press(&mut app, KeyCode::Esc);
+                press(&mut app, KeyCode::Esc);
+                press(&mut app, KeyCode::Char('h'));
+                for _ in 0..4 {
+                    draw(&mut app);
+                    press(&mut app, KeyCode::Right);
                 }
             }
         }

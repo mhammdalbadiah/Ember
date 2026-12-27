@@ -105,6 +105,7 @@ fn fact(key: &str, text: &str, more: &str) -> Fact {
         key: key.to_owned(),
         text: text.to_owned(),
         more: more.to_owned(),
+        control: None,
     }
 }
 

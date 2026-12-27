@@ -14,8 +14,8 @@ use tokio::sync::Mutex;
 
 use super::{
     model::{
-        Device, DevicesResponse, ErrorResponse, Item, Page, PlayerState, Playlist, QueueResponse,
-        SearchResponse, User,
+        Album, Artist, Device, DevicesResponse, ErrorResponse, Item, Page, Played, PlayerState,
+        Playlist, QueueResponse, Saved, SearchResponse, User,
     },
     token::{self, TokenSet, now_secs},
 };
@@ -23,6 +23,10 @@ use crate::{
     auth::{self, AuthError},
     engine::Repeat,
 };
+
+/// Songs asked for at a time, and an artist's albums: the most Spotify gives.
+pub const LIST_PAGE: u32 = 50;
+pub const ARTIST_PAGE: u32 = 10;
 
 pub const API_BASE: &str = "https://api.spotify.com/v1";
 
@@ -84,6 +88,21 @@ pub enum PlayTarget {
     /// The same, asking Spotify to start with its first song.
     ContextStart(String),
     Tracks(Vec<String>),
+    /// A list from one of its songs. `rest` (that song and those after it)
+    /// plays instead when Spotify can't start the list in the middle.
+    From {
+        context: String,
+        track: String,
+        rest: Vec<String>,
+    },
+}
+
+/// The most songs Spotify is sent to play at once.
+pub const MAX_TRACKS: usize = 100;
+
+/// Whether Spotify can start this list at a chosen song.
+fn takes_a_place(context: &str) -> bool {
+    !context.starts_with("spotify:artist:")
 }
 
 /// Where the endpoints live. Overridden in tests.
@@ -185,6 +204,10 @@ impl Api {
                 Some(json!({ "context_uri": uri, "offset": { "position": 0 } }))
             }
             PlayTarget::Tracks(uris) => Some(json!({ "uris": uris })),
+            PlayTarget::From { context, track, .. } if takes_a_place(context) => {
+                Some(json!({ "context_uri": context, "offset": { "uri": track } }))
+            }
+            PlayTarget::From { rest, .. } => Some(json!({ "uris": rest })),
         };
         let path = with_device("/me/player/play", device);
         let result = self.send(Method::PUT, &path, body).await;
@@ -194,6 +217,14 @@ impl Api {
             (PlayTarget::ContextStart(uri), Err(ApiError::Http { status, message })) => {
                 log::info!("no starting place for {uri} (HTTP {status}: {message})");
                 let body = json!({ "context_uri": uri });
+                self.send(Method::PUT, &path, Some(body)).await.map(drop)
+            }
+            (
+                PlayTarget::From { context, rest, .. },
+                Err(ApiError::Http { .. } | ApiError::Restricted(_)),
+            ) if takes_a_place(context) && !rest.is_empty() => {
+                log::info!("{context} can't start in the middle: playing its songs");
+                let body = json!({ "uris": rest });
                 self.send(Method::PUT, &path, Some(body)).await.map(drop)
             }
             (_, result) => result.map(drop),
@@ -316,6 +347,60 @@ impl Api {
             }
         }
         Ok(all)
+    }
+
+    /// One page of a playlist's songs.
+    pub async fn playlist_items(&self, id: &str, offset: u32) -> Result<Page<Saved>, ApiError> {
+        let path = format!("/playlists/{id}/items?limit={LIST_PAGE}&offset={offset}");
+        Ok(self.get_json(&path).await?.unwrap_or_default())
+    }
+
+    /// One page of Liked Songs, newest first.
+    pub async fn liked_songs(&self, offset: u32) -> Result<Page<Saved>, ApiError> {
+        let path = format!("/me/tracks?limit={LIST_PAGE}&offset={offset}");
+        Ok(self.get_json(&path).await?.unwrap_or_default())
+    }
+
+    /// An album with its first songs.
+    pub async fn album(&self, id: &str) -> Result<Album, ApiError> {
+        let album = self.get_json(&format!("/albums/{id}")).await?;
+        Ok(album.unwrap_or_default())
+    }
+
+    /// More of an album's songs.
+    pub async fn album_tracks(&self, id: &str, offset: u32) -> Result<Page<Item>, ApiError> {
+        let path = format!("/albums/{id}/tracks?limit={LIST_PAGE}&offset={offset}");
+        Ok(self.get_json(&path).await?.unwrap_or_default())
+    }
+
+    pub async fn artist(&self, id: &str) -> Result<Option<Artist>, ApiError> {
+        self.get_json(&format!("/artists/{id}")).await
+    }
+
+    /// One page of an artist's albums and singles.
+    pub async fn artist_albums(&self, id: &str, offset: u32) -> Result<Page<Album>, ApiError> {
+        let path = format!(
+            "/artists/{id}/albums?include_groups=album,single&limit={ARTIST_PAGE}&offset={offset}"
+        );
+        Ok(self.get_json(&path).await?.unwrap_or_default())
+    }
+
+    /// Songs by an artist, best known first. Spotify has no list of an
+    /// artist's top songs for apps any more, but search puts them first.
+    pub async fn artist_songs(&self, name: &str) -> Result<Vec<Item>, ApiError> {
+        let query = format!("artist:\"{}\"", name.replace('"', ""));
+        let path = format!("/search?q={}&type=track&limit=10", encode(&query));
+        let found: SearchResponse = self.get_json(&path).await?.unwrap_or_default();
+        Ok(found.tracks.into_items().collect())
+    }
+
+    /// The last songs the account played, newest first.
+    pub async fn recently_played(&self) -> Result<Vec<Played>, ApiError> {
+        let page: Page<Played> = self
+            .get_json("/me/player/recently-played?limit=50")
+            .await?
+            .unwrap_or_default();
+        Ok(page.into_items().collect())
     }
 
     // ---- plumbing ------------------------------------------------------

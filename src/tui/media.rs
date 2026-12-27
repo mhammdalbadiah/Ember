@@ -2,7 +2,11 @@
 //! colour, terminal encoding) and lyrics. Everything runs off the UI task
 //! and reports back through one channel.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use image::{DynamicImage, RgbaImage, imageops::FilterType};
 use ratatui::{
@@ -14,13 +18,13 @@ use ratatui_image::{Image, Resize, picker::Picker, protocol::Protocol};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{
-    app::{ArtJob, ArtKey, ArtKind},
+    app::{ArtJob, ArtKey, ArtKind, VideoJob},
     art,
     color::Rgb,
     kitty::KittyImage,
     logo, lyrics,
     lyrics::Lyrics,
-    palette,
+    palette, video,
 };
 use crate::engine::TrackInfo;
 
@@ -40,6 +44,13 @@ pub struct Cover {
 pub enum Picture {
     Encoded(Protocol),
     Kitty(KittyImage),
+}
+
+/// A picture of two cells by one, for tests.
+#[cfg(test)]
+pub fn test_picture() -> Picture {
+    let image = RgbaImage::new(2, 2);
+    Picture::Kitty(KittyImage::new(&image, Size::new(2, 1), true))
 }
 
 impl Picture {
@@ -83,6 +94,12 @@ pub enum Loaded {
         key: ArtKey,
         frames: Vec<Picture>,
     },
+    /// A song's looping video, picture by picture; empty when it couldn't be
+    /// made.
+    Video {
+        job: VideoJob,
+        pictures: Vec<Picture>,
+    },
     /// The logo's animation frames encoded at a size in cells.
     Logo {
         size: Size,
@@ -96,7 +113,21 @@ pub struct Media {
     picker: Option<Picker>,
     /// Kitty graphics: theme art goes out small, and compressed if `true`.
     kitty: Option<bool>,
+    keep: Keep,
 }
+
+/// Where things are kept so they needn't be downloaded again.
+#[derive(Debug, Clone)]
+pub struct Keep {
+    pub lyrics: PathBuf,
+    pub videos: PathBuf,
+}
+
+/// Videos kept on disk, and the largest one worth downloading.
+const VIDEOS_KEPT: usize = 40;
+const VIDEO_BYTES: usize = 24 * 1024 * 1024;
+/// Pixels a video may take in the terminal, all its pictures together.
+const VIDEO_PIXELS: u64 = 26_000_000;
 
 impl Media {
     /// `picker` is `None` when covers are turned off.
@@ -105,6 +136,7 @@ impl Media {
         tx: UnboundedSender<Loaded>,
         picker: Option<Picker>,
         kitty_compression: bool,
+        keep: Keep,
     ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -121,6 +153,7 @@ impl Media {
             tx,
             picker,
             kitty,
+            keep,
         }
     }
 
@@ -275,6 +308,12 @@ impl Media {
                 ArtKind::Vinyl => {
                     art::vinyl_frames(&cover.image, background, accent, art::VINYL_BLOCK_FRAMES)
                 }
+                ArtKind::Page => vec![page_cover(
+                    &cover.image,
+                    key.size,
+                    picker.font_size(),
+                    kitty.is_some(),
+                )],
                 ArtKind::Before | ArtKind::After => {
                     // The share of the cover that shows: cells are twice as
                     // tall as wide, so a square cover is 2h cells wide.
@@ -341,11 +380,35 @@ impl Media {
         });
     }
 
+    /// Download a song's video (or take it from disk) and cut it into
+    /// pictures for the terminal.
+    pub fn load_video(&self, job: VideoJob) {
+        let Some(picker) = self.picker.clone() else {
+            return;
+        };
+        let (http, tx) = (self.http.clone(), self.tx.clone());
+        let (dir, kitty) = (self.keep.videos.clone(), self.kitty);
+        tokio::spawn(async move {
+            let file = video_file(&http, &dir, &job.url).await;
+            let size = job.size;
+            let pictures = match file {
+                Some(file) => {
+                    tokio::task::spawn_blocking(move || encode_video(&file, size, &picker, kitty))
+                        .await
+                        .unwrap_or_default()
+                }
+                None => Vec::new(),
+            };
+            let _ = tx.send(Loaded::Video { job, pictures });
+        });
+    }
+
     pub fn fetch_lyrics(&self, track: TrackInfo) {
         let http = self.http.clone();
         let tx = self.tx.clone();
+        let dir = self.keep.lyrics.clone();
         tokio::spawn(async move {
-            let lyrics = lyrics::fetch(&http, &track).await;
+            let lyrics = lyrics::fetch(&http, &track, &dir).await;
             let _ = tx.send(Loaded::Lyrics {
                 uri: track.uri,
                 lyrics,
@@ -353,6 +416,155 @@ impl Media {
         });
     }
 }
+
+/// The video at `url`, from `dir` when it was shown before.
+async fn video_file(http: &reqwest::Client, dir: &Path, url: &str) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let name: String = Sha256::digest(url.as_bytes())
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let path = dir.join(format!("{name}.mp4"));
+    if let Ok(file) = tokio::fs::read(&path).await {
+        return Some(file);
+    }
+    let file = match download_up_to(http, url, VIDEO_BYTES).await {
+        Ok(file) => file?,
+        Err(e) => {
+            log::debug!("video download failed: {e}");
+            return None;
+        }
+    };
+    let part = path.with_extension("part");
+    let kept = async {
+        tokio::fs::create_dir_all(dir).await?;
+        tokio::fs::write(&part, &file).await?;
+        tokio::fs::rename(&part, &path).await
+    };
+    if let Err(e) = kept.await {
+        log::debug!("could not keep a video: {e}");
+    }
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || drop_oldest(&dir, VIDEOS_KEPT));
+    Some(file)
+}
+
+/// Download `url` unless it's bigger than `most`.
+async fn download_up_to(
+    http: &reqwest::Client,
+    url: &str,
+    most: usize,
+) -> reqwest::Result<Option<Vec<u8>>> {
+    let mut response = http
+        .get(url)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut file = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        file.extend_from_slice(&chunk);
+        if file.len() > most {
+            log::debug!("a video is over {most} bytes, so it's left out");
+            return Ok(None);
+        }
+    }
+    Ok(Some(file))
+}
+
+/// Keep the newest `keep` files in `dir`.
+fn drop_oldest(dir: &Path, keep: usize) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = files
+        .flatten()
+        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
+        .collect();
+    files.sort();
+    let extra = files.len().saturating_sub(keep);
+    for (_, path) in files.into_iter().take(extra) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A video's pictures at `size` cells, encoded for the terminal.
+fn encode_video(file: &[u8], size: Size, picker: &Picker, kitty: Option<bool>) -> Vec<Picture> {
+    let started = std::time::Instant::now();
+    let (w, h) = (u32::from(size.width.max(1)), u32::from(size.height.max(1)));
+    let font = picker.font_size();
+    let cut = match kitty {
+        Some(_) => video::Cut {
+            shape: (w * u32::from(font.width), h * u32::from(font.height)),
+            budget: VIDEO_PIXELS,
+        },
+        // Half blocks: two pixels a cell.
+        None => video::Cut {
+            shape: (w, h * 2),
+            budget: u64::MAX,
+        },
+    };
+    let Some(frames) = video::decode(file, cut) else {
+        return Vec::new();
+    };
+    let pixels = frames.first().map(RgbaImage::dimensions);
+    // Compressing takes a while: shared out across the cores.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 8));
+    let per = frames.len().div_ceil(threads).max(1);
+    let encode = |frame: &RgbaImage| match kitty {
+        Some(compress) => Some(Picture::Kitty(KittyImage::new(frame, size, compress))),
+        None => {
+            let frame = DynamicImage::ImageRgba8(frame.clone());
+            ratatui_image::protocol::halfblocks::Halfblocks::new(
+                half_block_pixels(&frame, size),
+                size,
+            )
+            .ok()
+            .map(|p| Picture::Encoded(Protocol::Halfblocks(p)))
+        }
+    };
+    let pictures: Vec<Picture> = std::thread::scope(|scope| {
+        let parts: Vec<_> = frames
+            .chunks(per)
+            .map(|part| scope.spawn(move || part.iter().filter_map(encode).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap_or_default())
+            .collect()
+    });
+    log::info!(
+        "video: {} pictures of {pixels:?} in {} ms",
+        pictures.len(),
+        started.elapsed().as_millis()
+    );
+    pictures
+}
+
+/// A cover for a page, cut square: pictures of playlists and artists come in
+/// other shapes too.
+fn page_cover(
+    cover: &DynamicImage,
+    size: Size,
+    font: ratatui_image::FontSize,
+    native: bool,
+) -> RgbaImage {
+    let (w, h) = (u32::from(size.width.max(1)), u32::from(size.height.max(1)));
+    let (w, h) = if native {
+        (w * u32::from(font.width), h * u32::from(font.height))
+    } else {
+        (w, h * 2)
+    };
+    let scale = (f64::from(PAGE_COVER_PIXELS) / f64::from(w.max(h))).min(1.0);
+    let to = |n: u32| ((f64::from(n) * scale) as u32).max(1);
+    cover
+        .resize_to_fill(to(w), to(h), FilterType::Lanczos3)
+        .to_rgba8()
+}
+
+/// Covers on pages are sent at most this many pixels across.
+const PAGE_COVER_PIXELS: u32 = 1_200;
 
 /// Covers are kept at most this big after decoding. Spotify's originals
 /// can be 3000 px; nothing on screen needs more than this.

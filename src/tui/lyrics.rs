@@ -2,9 +2,9 @@
 //! needs no account. Synced (LRC) lyrics are preferred; plain lyrics are
 //! the fallback.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::engine::TrackInfo;
 
@@ -24,7 +24,7 @@ pub const SETTLE_MS: u32 = 800;
 /// How long before singing starts again the next line shows up.
 pub const BREAK_ENDS_MS: u32 = 4_500;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lyrics {
     Loading,
     /// Lines with their start time in milliseconds, sorted.
@@ -128,9 +128,42 @@ impl Record {
     }
 }
 
-/// Look up lyrics for a track. Never fails: problems become
-/// [`Lyrics::Unavailable`] with a short reason.
-pub async fn fetch(http: &reqwest::Client, track: &TrackInfo) -> Lyrics {
+/// Lyrics for a track: the ones kept in `dir`, so they work offline, or
+/// looked up. Never fails: problems become [`Lyrics::Unavailable`] with a
+/// short reason.
+pub async fn fetch(http: &reqwest::Client, track: &TrackInfo, dir: &Path) -> Lyrics {
+    let name: String = track
+        .uri
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let path = dir.join(format!("{name}.json"));
+    if let Ok(kept) = tokio::fs::read(&path).await
+        && let Ok(lyrics) = serde_json::from_slice(&kept)
+    {
+        return lyrics;
+    }
+    let lyrics = find(http, track).await;
+    // "Not found" may change: someone may add them tomorrow.
+    if matches!(
+        lyrics,
+        Lyrics::Synced(_) | Lyrics::Plain(_) | Lyrics::Instrumental
+    ) && let Ok(text) = serde_json::to_vec(&lyrics)
+    {
+        let part = path.with_extension("part");
+        let kept = async {
+            tokio::fs::create_dir_all(dir).await?;
+            tokio::fs::write(&part, text).await?;
+            tokio::fs::rename(&part, &path).await
+        };
+        if let Err(e) = kept.await {
+            log::debug!("could not keep lyrics: {e}");
+        }
+    }
+    lyrics
+}
+
+async fn find(http: &reqwest::Client, track: &TrackInfo) -> Lyrics {
     if track.uri.starts_with("spotify:episode:") {
         return Lyrics::Unavailable("Podcasts don't have lyrics.".into());
     }

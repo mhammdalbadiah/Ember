@@ -205,6 +205,10 @@ impl Engine {
             | Command::SetRepeat(_)
             | Command::PlayUri(_)
             | Command::PlayFromStart
+            | Command::PlayFrom { .. }
+            | Command::OpenList { .. }
+            | Command::LoadRecent
+            | Command::LoadVideo(_)
             | Command::AddToQueue(_)
             | Command::Search(_)
             | Command::LoadPlaylists

@@ -17,6 +17,7 @@ use tokio::{
 
 use super::{
     api::{Api, ApiError, Endpoints, PlayTarget},
+    browse,
     model::{Device, PlayerState, User, pick_device},
     token::{self, TokenSet, now_secs},
 };
@@ -27,6 +28,7 @@ use crate::{
         CatalogItem, CatalogKind, Command, ConnectionState, DeviceInfo, Event, PlaybackUpdate,
         Repeat,
         speaker::{Speaker, SpeakerCommand, SpeakerEvent},
+        videos::Videos,
         volume,
     },
 };
@@ -264,6 +266,8 @@ pub struct Engine {
     /// Ember's own speaker, while it runs.
     speaker: Option<Speaker>,
     speaker_state: watch::Sender<SpeakerState>,
+    /// Asks for song videos, once the player wants one.
+    videos: Option<Videos>,
     /// Bumped on every speaker start, so news from an old one is ignored.
     speaker_generation: u64,
     speaker_restart_at: Option<Instant>,
@@ -375,6 +379,7 @@ impl Engine {
             skip: None,
             idle_since: None,
             speaker: None,
+            videos: None,
             speaker_state: watch::Sender::new(SpeakerState::Off),
             speaker_generation: 0,
             speaker_restart_at: None,
@@ -447,6 +452,8 @@ impl Engine {
                 token::delete(&self.config.paths.token_file()).await;
                 // Ember's player's own sign-in too.
                 let _ = tokio::fs::remove_file(self.config.paths.credentials_file()).await;
+                self.saved_lists().clear().await;
+                self.videos = None;
                 self.disconnect(None);
             }
             Command::Retry => {
@@ -495,6 +502,43 @@ impl Engine {
             Command::PlayFromStart => self.play_from_start(),
             Command::PlayLink(link) => self.start_playing(play_target(&link.uri())),
             Command::PlayUri(uri) => self.start_playing(play_target(&uri)),
+            Command::PlayFrom { list, track, rest } => self.start_playing(PlayTarget::From {
+                context: list,
+                track,
+                rest,
+            }),
+            Command::OpenList { item, offset } => {
+                let saved = self.saved_lists();
+                self.query(move |api| async move {
+                    match browse::load(&api, &item, offset, &saved).await {
+                        Ok(listing) => Ok(Event::Listing { offset, listing }),
+                        Err(ApiError::SignInRequired) => Err(ApiError::SignInRequired),
+                        Err(e) => {
+                            log::warn!("loading {} failed: {e}", item.uri);
+                            Ok(Event::ListingFailed {
+                                uri: item.uri,
+                                message: browse::problem(&e),
+                            })
+                        }
+                    }
+                });
+            }
+            Command::LoadRecent => self.query_quiet(|api| async move {
+                let played = api.recently_played().await?;
+                let listens = played.iter().rev().filter_map(browse::listen).collect();
+                Ok(Event::Recent(listens))
+            }),
+            Command::LoadVideo(uri) => {
+                let events = self.events.clone();
+                let config = &self.config;
+                self.videos
+                    .get_or_insert_with(|| {
+                        Videos::start(config, move |event| {
+                            let _ = events.send(event);
+                        })
+                    })
+                    .ask(uri);
+            }
             Command::Seek(ms) => self.seek_to(ms),
             Command::SetLiked { uri, liked } => {
                 let events = self.events.clone();
@@ -545,10 +589,17 @@ impl Engine {
                     kind: CatalogKind::Collection,
                     uri: format!("spotify:user:{}:collection", user.id),
                     name: "Liked Songs".into(),
-                    detail: "Your library".into(),
-                    duration_ms: None,
+                    detail: "Every song you've liked".into(),
+                    ..CatalogItem::default()
                 });
+                let saved = self.saved_lists();
+                let events = self.events.clone();
                 self.query(move |api| async move {
+                    // Last time's playlists show at once, while Spotify
+                    // is asked for today's.
+                    if let Some(items) = saved.playlists().await {
+                        let _ = events.send(Event::Playlists(items));
+                    }
                     let playlists = match api.playlists().await {
                         Ok(playlists) => playlists,
                         Err(ApiError::SignInRequired) => return Err(ApiError::SignInRequired),
@@ -559,10 +610,11 @@ impl Engine {
                             return Ok(Event::PlaylistsFailed(e.user_message()));
                         }
                     };
-                    let items = liked
+                    let items: Vec<CatalogItem> = liked
                         .into_iter()
                         .chain(playlists.iter().map(|p| p.catalog_item()))
                         .collect();
+                    saved.keep_playlists(&items).await;
                     Ok(Event::Playlists(items))
                 });
             }
@@ -577,6 +629,10 @@ impl Engine {
         }
     }
 
+    fn saved_lists(&self) -> browse::Saved {
+        browse::Saved::new(self.config.paths.lists_dir())
+    }
+
     fn start_playing(&mut self, target: PlayTarget) {
         self.optimistic_playing = Some((true, Instant::now() + OPTIMISTIC_HOLD));
         // Known before the next poll, so "from the first song" pressed right
@@ -584,6 +640,7 @@ impl Engine {
         self.snapshot.context_uri = match &target {
             PlayTarget::Resume => self.snapshot.context_uri.take(),
             PlayTarget::Context(uri) | PlayTarget::ContextStart(uri) => Some(uri.clone()),
+            PlayTarget::From { context, .. } => Some(context.clone()),
             PlayTarget::Tracks(_) => None,
         };
         self.perform(Action::Play(target));

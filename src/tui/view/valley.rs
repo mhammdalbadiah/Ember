@@ -3,6 +3,7 @@
 
 use std::{cell::RefCell, time::Instant};
 
+use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -12,8 +13,9 @@ use ratatui::{
 };
 
 use super::{player, scene, widgets};
+use crate::history;
 use crate::tui::{
-    app::App,
+    app::{App, Control},
     cipher::Settle,
     color::Rgb,
     headline,
@@ -39,6 +41,25 @@ const UNDER: u16 = 5;
 fn stage(app: &App, area: Rect) -> Stage {
     let text = app.playback.track.as_ref().map_or("", |t| t.title.as_str());
     let max = (area.height / 8).clamp(headline::MIN_ROWS, headline::MAX_ROWS);
+    // A song's video stands on the right, as tall as the player.
+    let video = app.expects_video().then(|| {
+        let height = area.height.saturating_sub(2).min(area.width * 3 / 10);
+        let width = height * 9 / 8;
+        Rect {
+            x: area.right().saturating_sub(width + 1),
+            y: area.y + (area.height - height) / 2,
+            width,
+            height,
+        }
+    });
+    let whole = area;
+    let area = match video {
+        Some(video) => Rect {
+            width: video.x - area.x - 5,
+            ..area
+        },
+        None => area,
+    };
     // Plain text when the title can't be set (or won't fit) in big type.
     let title = headline::fit(text, area.width, max).unwrap_or(1);
     let song_rows = (title + UNDER + 2).min(area.height);
@@ -52,6 +73,17 @@ fn stage(app: &App, area: Rect) -> Stage {
         width: side * 2,
         height: side,
     };
+    if let Some(cover) = video {
+        return Stage {
+            panel: Rect {
+                height: top.height.saturating_sub(1),
+                ..top
+            },
+            cover: cover.intersection(whole),
+            song,
+            title,
+        };
+    }
     let panel = Rect {
         width: cover.x.saturating_sub(area.x + 5),
         height: top.height.saturating_sub(1),
@@ -142,7 +174,10 @@ pub fn draw_wide(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, no
         width: 20.min(buttons.width),
         ..buttons
     };
-    player::draw_volume(frame, app, theme, volume);
+    // Only where the buttons leave it room.
+    if buttons.width >= 70 {
+        player::draw_volume(frame, app, theme, volume);
+    }
 }
 
 /// The home screen: a greeting in huge type and the ways to start.
@@ -164,20 +199,40 @@ pub fn draw_home(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, no
     } else {
         "Nothing is playing yet. Pick something to start.".to_owned()
     };
-    let facts: Vec<Fact> = [
-        ("/", "Search", "songs, artists, albums"),
-        ("l", "Library", "your playlists"),
-        ("L", "Liked Songs", "songs you love"),
-        ("d", "Devices", "pick where it plays"),
-        ("space", "Resume", "or paste a Spotify link"),
-    ]
-    .into_iter()
-    .map(|(key, name, about)| Fact {
+    // The lists played last, then the ways to find something else.
+    let recents = app.recents.iter().enumerate().map(|(i, item)| Fact {
+        key: (i + 1).to_string(),
+        text: widgets::fit(&item.name, 40),
+        more: item.kind.label().to_lowercase(),
+        control: Some(Control::Recent(i)),
+    });
+    let ways = [
+        ("space", "Resume", "or paste a Spotify link", ' '),
+        ("/", "Search", "songs, artists, albums", '/'),
+        ("l", "Library", "open your playlists", 'l'),
+        ("h", "Your listening", "minutes, top songs, streaks", 'h'),
+        ("L", "Liked Songs", "songs you love", 'L'),
+        ("d", "Devices", "pick where it plays", 'd'),
+    ];
+    let ways = ways.into_iter().map(|(key, name, about, code)| Fact {
         key: key.into(),
         text: name.into(),
         more: about.into(),
-    })
-    .collect();
+        control: Some(Control::Key(KeyCode::Char(code))),
+    });
+    let most = if app.recents.is_empty() { 6 } else { 4 };
+    let facts: Vec<Fact> = recents.take(4).chain(ways.take(most)).collect();
+    let (today, streak) = app.summary;
+    let mut role = role;
+    if !loading && !app.recents.is_empty() {
+        role = "Pick up where you left off.".to_owned();
+    }
+    if !loading && today >= 60_000 {
+        role.push_str(&format!("   {} today", history::length(today)));
+    }
+    if !loading && streak > 1 {
+        role.push_str(&format!("   {streak} days in a row"));
+    }
     let lines = if loading { Vec::new() } else { facts };
     hero(frame, app, theme, area, &head, &role, &[], &lines, now);
 }
@@ -187,6 +242,8 @@ pub struct Fact {
     pub key: String,
     pub text: String,
     pub more: String,
+    /// What a click on it does.
+    pub control: Option<Control>,
 }
 
 /// A huge heading with a line under it, some text, then ruled rows, with
@@ -289,6 +346,9 @@ pub fn hero(
             ..next(1)
         };
         scene::clear(frame, at);
+        if let Some(control) = fact.control {
+            app.hits.controls.push((at, control));
+        }
         let left = Line::from(vec![
             Span::styled(
                 format!("{:<8}", fact.key),

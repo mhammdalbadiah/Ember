@@ -225,6 +225,29 @@ async fn plays_a_list_from_its_first_song() {
 }
 
 #[tokio::test]
+async fn plays_a_list_from_a_chosen_song() {
+    // An artist can't start in the middle: the songs themselves play then.
+    let (base, seen) = serve(Arc::new(|_: &Seen| (204, vec![], String::new()))).await;
+    let api = api(&base, "a", 3600);
+    for context in ["spotify:playlist:p", "spotify:artist:x"] {
+        let target = PlayTarget::From {
+            context: context.into(),
+            track: "spotify:track:2".into(),
+            rest: vec!["spotify:track:2".into(), "spotify:track:3".into()],
+        };
+        assert_eq!(api.play(&target, None).await, Ok(()));
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let list: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(list["context_uri"], "spotify:playlist:p");
+    assert_eq!(list["offset"]["uri"], "spotify:track:2");
+    let songs: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
+    assert_eq!(songs["uris"][1], "spotify:track:3");
+    assert!(songs.get("context_uri").is_none());
+}
+
+#[tokio::test]
 async fn maps_player_errors() {
     let (base, seen) = serve(Arc::new(|req: &Seen| {
         if req.line.starts_with("PUT /v1/me/player/play") {

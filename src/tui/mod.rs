@@ -24,6 +24,7 @@ mod playback;
 mod spectrum;
 mod spin;
 mod theme;
+mod video;
 mod view;
 mod world;
 
@@ -57,6 +58,7 @@ use self::{
 use crate::{
     config::AppConfig,
     engine::{self, Event},
+    history,
     media_controls::{self, Control},
 };
 
@@ -195,6 +197,14 @@ async fn event_loop(
     let mut scrobbler = start_scrobbler(&config, notice_tx, &mut problems);
     let theme_file = config.paths.theme_file();
     let welcomed_file = config.paths.welcomed_file();
+    let videos_off_file = config.paths.videos_off_file();
+    let recents_file = config.paths.recents_file();
+    let history = history::Store::new(config.paths.history_file(), config.settings.history());
+    let mut recorder = history::Recorder::default();
+    let keep = media::Keep {
+        lyrics: config.paths.lyrics_dir(),
+        videos: config.paths.videos_dir(),
+    };
     // The song on the Discord profile, when Discord is set up.
     let mut presence = config
         .discord_app_id
@@ -207,7 +217,7 @@ async fn event_loop(
     let draws_shapes = draws_shapes(|name| std::env::var(name).ok());
     view::configure_pills(draws_shapes);
     headline::configure(draws_shapes);
-    let media = Media::new(loaded_tx, picker, compress);
+    let media = Media::new(loaded_tx, picker, compress, keep);
     if let Some(protocol) = media.graphics_protocol() {
         log::info!("drawing covers with the {protocol} graphics protocol");
     }
@@ -224,6 +234,10 @@ async fn event_loop(
     app.cover_blocks_overlays = matches!(media.graphics_protocol(), Some("sixel" | "iTerm2"));
     app.logo_animated = !app.cover_blocks_overlays;
     app.bars_source = options.bars;
+    app.videos_on = !videos_off_file.exists();
+    app.recents = load_recents(&recents_file);
+    app.history_on = history.is_on();
+    app.set_listens(history.load());
     app.welcome_pending = should_welcome(&welcomed_file);
     // Listens to the computer's sound while Wave shows (Linux).
     let mut listener: Option<spectrum::Listener> = None;
@@ -256,6 +270,9 @@ async fn event_loop(
         }
         for job in app.wanted_art() {
             media.encode_art(job);
+        }
+        if let Some(job) = app.wanted_video() {
+            media.load_video(job);
         }
         if let Some(size) = app.wanted_logo_encoding() {
             media.encode_logo(size, logo_background, app.logo_animated);
@@ -332,6 +349,18 @@ async fn event_loop(
                     let path = welcomed_file.clone();
                     tokio::task::spawn_blocking(move || mark_welcomed(&path));
                 }
+                Effect::SaveVideos(on) => {
+                    let path = videos_off_file.clone();
+                    tokio::task::spawn_blocking(move || save_switch(&path, !on));
+                }
+                Effect::SaveRecents(items) => {
+                    let path = recents_file.clone();
+                    tokio::task::spawn_blocking(move || save_recents(&path, &items));
+                }
+                Effect::SaveListens(listens) => {
+                    let history = history.clone();
+                    tokio::task::spawn_blocking(move || history.append(&listens));
+                }
                 Effect::SaveLook(look) => {
                     let path = theme_file.clone();
                     tokio::task::spawn_blocking(move || look.save(&path));
@@ -347,6 +376,11 @@ async fn event_loop(
         }
         if let Some(scrobbler) = scrobbler.as_mut() {
             scrobbler.observe(&app.playback, now);
+        }
+        if history.is_on()
+            && let Some(listen) = observe(&mut recorder, &app.playback, now)
+        {
+            app.add_listens(vec![listen]);
         }
         // Problems in config.toml, once the player is on screen (the
         // sign-in screen has its own messages).
@@ -367,6 +401,15 @@ async fn event_loop(
         }
     }
 
+    for effect in app.take_effects() {
+        if let Effect::SaveListens(listens) = effect {
+            history.append(&listens);
+        }
+    }
+    // The song playing now counts too.
+    if let Some(listen) = recorder.finish() {
+        history.append(&[listen]);
+    }
     // Let the engine disconnect cleanly, but never hang on the way out.
     engine.send(engine::Command::Shutdown);
     let deadline = tokio::time::Instant::now() + QUIT_GRACE;
@@ -376,6 +419,63 @@ async fn event_loop(
         }
     }
     Ok(())
+}
+
+/// Let the listening history see what plays. A song that's loading isn't
+/// over yet.
+fn observe(
+    recorder: &mut history::Recorder,
+    playback: &playback::Playback,
+    now: Instant,
+) -> Option<history::Listen> {
+    use playback::PlayStatus;
+    if playback.status == PlayStatus::Loading {
+        return None;
+    }
+    recorder.observe(
+        playback.track.as_ref(),
+        playback.status == PlayStatus::Playing,
+        playback.position(now),
+        now,
+        crate::presence::unix_ms() / 1000,
+    )
+}
+
+/// The lists last played from Ember.
+fn load_recents(path: &std::path::Path) -> Vec<engine::CatalogItem> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_recents(path: &std::path::Path, items: &[engine::CatalogItem]) {
+    let result = serde_json::to_vec_pretty(items)
+        .map_err(io::Error::other)
+        .and_then(|text| {
+            path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+            std::fs::write(path, text)
+        });
+    if let Err(e) = result {
+        log::warn!("could not save the lists played last: {e}");
+    }
+}
+
+/// Remember a switch as a file that's there or not.
+fn save_switch(path: &std::path::Path, on: bool) {
+    let result = if on {
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(path, ""))
+    } else {
+        std::fs::remove_file(path).or_else(|e| match e.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })
+    };
+    if let Err(e) = result {
+        log::warn!("could not save {}: {e}", path.display());
+    }
 }
 
 /// How covers will be drawn in this terminal, as far as its environment
@@ -398,7 +498,7 @@ pub fn graphics_guess() -> &'static str {
 }
 
 /// The release whose "what's new" Ember shows once.
-const WELCOME_RELEASE: &str = "2.1";
+const WELCOME_RELEASE: &str = "3.0";
 
 /// Whether this release's "what's new" hasn't been shown yet.
 fn should_welcome(path: &std::path::Path) -> bool {
