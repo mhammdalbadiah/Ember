@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.1.0 — 2026-12-30
+
+### Changed
+
+- **Focus is only the lyrics.** The song, the progress bar, the buttons, the
+  top and bottom bars and the landscape are gone: just the words on a plain
+  background, in a window of any size. All the keys still work, and messages
+  (the volume, an error) still show for a moment.
+
 ## 3.0.0 — 2026-12-27
 
 ### New

@@ -9,7 +9,7 @@
 Songs that move · playlists that fill the screen · lyrics that light up word by word · nine themes · written in Rust
 
 [![CI](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mhammdalbadiah/Ember/actions/workflows/ci.yml?query=branch%3Amain)
-![Version 2.2.0](https://img.shields.io/badge/version-3.0.0-00CED1)
+![Version 3.1.0](https://img.shields.io/badge/version-3.1.0-00CED1)
 ![Fedora, macOS, Windows](https://img.shields.io/badge/runs%20on-Fedora%20·%20macOS%20·%20Windows-555)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust)
 ![License: MIT](https://img.shields.io/badge/license-MIT-555)
@@ -79,7 +79,7 @@ Songs that move · playlists that fill the screen · lyrics that light up word b
 
 ![Arabic lyrics in Valley beside the song's video](docs/v3/arabic.jpg)
 
-![Focus: the line being sung in huge white type](docs/v2/focus.jpg)
+![Focus: only the lyrics, the line being sung in huge white type](docs/v2/focus.jpg)
 
 ![Focus with Arabic lyrics: right to left, with joined letters](docs/v2/arabic.jpg)
 
@@ -530,7 +530,7 @@ it glides to a stop. The cover hangs in a white frame, the title is as big
 as fits, and the line being sung is set in huge type on the left, with the
 next line under it. The lines after that are still characters; they turn into
 words as their turn comes. It redraws the whole window 12
-times a second, about 8 % of one CPU core in a 150×46 window here. Flow, Glass and Focus
+times a second, about 8 % of one CPU core in a 150×46 window here. Flow and Glass
 are lighter: the same valley holds still behind them.
 
 **Vinyl** in Ghostty and kitty is drawn at your screen's own resolution
@@ -556,8 +556,10 @@ stops when you pause and jumps when you seek). The song sits on the floor
 and the lyrics run down the right. All of it is drawn in
 characters.
 
-**Focus** is for reading along: the line being sung in huge type in the
-middle, the lines before and after it small and dim, the song at the top.
+**Focus** is only the lyrics: the line being sung in huge type in the middle
+and the lines around it small and dim, on a plain background. No song, no
+progress bar, no buttons. Every key still works (`t` for another theme, `?`
+for help).
 
 **Wave**'s bars move like [cava](https://github.com/karlstav/cava): they
 jump up fast, fall back with gravity, and sink slowly to rest when you

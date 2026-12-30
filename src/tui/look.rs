@@ -19,7 +19,7 @@ pub enum Look {
     Cassette,
     /// Northern lights in the album's colours, drifting while it plays.
     Aurora,
-    /// Just the words: big, calm lyrics and the song along the bottom.
+    /// Just the words: big, calm lyrics on a plain background.
     Focus,
     /// A striped sun in the album's colours setting over a neon grid that
     /// rolls towards you while the song plays.
@@ -65,7 +65,7 @@ impl Look {
             Look::Glass => "Frosted panels on a blur of the album art",
             Look::Cassette => "A tape winding from reel to reel as it plays",
             Look::Aurora => "Northern lights in the colours of the album",
-            Look::Focus => "Big, calm lyrics and nothing else",
+            Look::Focus => "Only the lyrics, big, and nothing else",
             Look::Horizon => "A sunset over a neon grid that rolls along",
             Look::Valley => "Fly through moonlit cliffs drawn in characters",
         }

@@ -48,10 +48,6 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
         return;
     }
     let look = app.look;
-    if look == Look::Focus {
-        draw_focus(frame, app, theme, area, now);
-        return;
-    }
 
     // Wave: the bars take the bottom of the screen.
     let area = if look == Look::Wave {
@@ -82,6 +78,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: In
             Look::Aurora => draw_glass_wide(frame, app, theme, area, now, false),
             Look::Horizon => super::horizon::draw_wide(frame, app, theme, now),
             Look::Valley => valley::draw_wide(frame, app, theme, area, now),
+            // Drawn over the whole window instead, by `draw_focus`.
             Look::Focus => {}
         }
     } else {
@@ -408,8 +405,8 @@ pub fn backdrop(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, now: In
                 }),
             );
         }
-        // The words float over a quiet night.
-        Look::Focus => valley::still(frame, theme, area, still(95.0, (0.74, 0.5), 0.62), None),
+        // Only the words.
+        Look::Focus => {}
         Look::Horizon => super::horizon::backdrop(frame, app, theme, area, base, now),
         Look::Valley => valley::backdrop(frame, app, theme, area, now),
         // The moon rises behind the cover.
@@ -1275,91 +1272,45 @@ pub fn draw_compact(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect,
 
 // ---- Focus ---------------------------------------------------------------
 
-/// Focus: the song on one line at the top, big and roomy lyrics in the
-/// middle, the progress bar and buttons along the bottom.
-fn draw_focus(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect, now: Instant) {
-    let Some(track) = app.playback.track.clone() else {
-        return;
+/// Focus: the lyrics and nothing else, in a window of any size.
+pub(super) fn draw_focus(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    area: Rect,
+    now: Instant,
+) {
+    let area = if area.height >= 8 {
+        widgets::inset(area, 2, 1)
+    } else {
+        widgets::inset(area, 1, 0)
     };
-    let [top, _, middle, bar, _, controls] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-
-    // "▶ Title · Artist  ♥", centred.
-    let glyph = match app.playback.status {
-        PlayStatus::Playing => "▶",
-        PlayStatus::Paused => "❚❚",
-        PlayStatus::Loading => widgets::spinner(now.duration_since(app.started).as_millis()),
-        PlayStatus::Idle => "■",
-    };
-    let room = top.width.saturating_sub(10) as usize;
-    let title = widgets::fit(&track.title, room * 3 / 5);
-    let artist = widgets::fit(&track.artist_line(), room * 2 / 5);
-    let mut parts = vec![
-        (
-            Span::styled(format!("{glyph}  "), theme.fg(theme.accent)),
-            None,
-        ),
-        (
-            Span::styled(title, widgets::bold().fg(theme.text.into())),
-            None,
-        ),
-        (Span::styled("  ·  ", theme.fg(theme.border)), None),
-        (Span::styled(artist, theme.fg(theme.subtle)), None),
-    ];
-    if let Some(liked) = app.liked {
-        parts.push((Span::raw("   "), None));
-        parts.push((
-            Span::styled(
-                if liked { "♥" } else { "♡" },
-                theme.fg(if liked { theme.accent } else { theme.muted }),
-            ),
-            Some(Control::Like),
-        ));
-    }
-    draw_buttons(frame, app, top, parts, Alignment::Center);
-
-    // The words, with three rows between lines; without synced lyrics the
-    // song's name sits in the middle instead.
-    let lyrics_area = widgets::centered(middle, 90, middle.height);
-    match app.lyrics {
-        Lyrics::Synced(_) | Lyrics::Plain(_) | Lyrics::Loading => {
-            if lyrics::draw_big(frame, app, theme, middle, now, Alignment::Center) {
-                // Set in big type.
-            } else {
-                let gap = if middle.height >= 18 { 3 } else { 2 };
-                lyrics::draw(frame, app, theme, lyrics_area, now, Some(gap));
+    // Without words there's only a quiet line: a note, or why there are none.
+    let quiet = match &app.lyrics {
+        Lyrics::Synced(_) | Lyrics::Plain(_) => {
+            if !lyrics::draw_big(frame, app, theme, area, now, Alignment::Center) {
+                let gap = match area.height {
+                    18.. => 3,
+                    8.. => 2,
+                    _ => 1,
+                };
+                let column = widgets::centered(area, 90, area.height);
+                lyrics::draw(frame, app, theme, column, now, Some(gap));
             }
+            return;
         }
-        _ => {
-            let rows = [
-                Line::styled(
-                    widgets::fit(&track.title, 60),
-                    widgets::bold().fg(theme.text.into()),
-                ),
-                Line::default(),
-                Line::styled(
-                    widgets::fit(&track.artist_line(), 60),
-                    theme.fg(theme.subtle),
-                ),
-            ];
-            let at = widgets::centered(middle, middle.width, 3);
-            frame.render_widget(
-                Paragraph::new(rows.to_vec()).alignment(Alignment::Center),
-                at,
-            );
-        }
-    }
-
-    let bar = widgets::centered(bar, 100.min(bar.width), 1);
-    draw_progress(frame, app, theme, bar, now);
-    draw_controls(frame, app, theme, controls, Alignment::Center);
+        Lyrics::Loading | Lyrics::Instrumental => "♪",
+        Lyrics::NotFound => "No lyrics for this song.",
+        Lyrics::Unavailable(reason) => reason,
+    };
+    let line = Line::styled(
+        widgets::fit(quiet, usize::from(area.width)),
+        theme.fg(theme.muted),
+    );
+    frame.render_widget(
+        Paragraph::new(line).alignment(Alignment::Center),
+        widgets::centered(area, area.width, 1),
+    );
 }
 
 // ---- Cassette ------------------------------------------------------------
