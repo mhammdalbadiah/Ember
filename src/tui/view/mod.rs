@@ -29,6 +29,7 @@ use ratatui::{
 use super::{
     app::{App, Control, NoticeKind, Overlay, Page, Panel, SleepTimer},
     color::Rgb,
+    look::Look,
     theme::Theme,
 };
 use crate::engine::ConnectionState;
@@ -59,7 +60,18 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
         valley::backdrop(frame, app, &theme, area, now);
     }
 
+    // Focus has the whole window, whatever its size, for the words alone.
+    let words_only = app.in_player()
+        && app.look == Look::Focus
+        && app.page().is_none()
+        && app.playback.track.is_some();
+
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        if words_only {
+            player::draw_focus(frame, app, &theme, area, now);
+            draw_notice(frame, app, &theme, area, now);
+            return;
+        }
         // Too small for the player, but enough for the song and its progress.
         if app.in_player()
             && app.playback.track.is_some()
@@ -93,15 +105,24 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Instant) {
     let [header, body, footer] = chrome(area);
     app.scene = theme.bg.map(|_| frame.buffer_mut().clone());
 
-    draw_header(frame, app, &theme, header, now);
-    if app.in_player() && app.page().is_some() {
+    // A lost connection still shows in the header.
+    let reconnecting = matches!(app.connection, ConnectionState::Reconnecting { .. });
+    if !words_only || reconnecting {
+        draw_header(frame, app, &theme, header, now);
+    }
+    if words_only {
+        let area = if reconnecting { body } else { area };
+        player::draw_focus(frame, app, &theme, area, now);
+    } else if app.in_player() && app.page().is_some() {
         pages::draw(frame, app, &theme, body, now);
     } else if app.in_player() {
         player::draw(frame, app, &theme, body, now);
     } else {
         sign_in::draw(frame, app, &theme, body, now);
     }
-    draw_footer(frame, app, &theme, footer);
+    if !words_only {
+        draw_footer(frame, app, &theme, footer);
+    }
     if let Some(scene) = app.scene.take() {
         scene::clear_around_words(frame, &scene);
     }
@@ -780,6 +801,45 @@ mod tests {
                     draw(&mut app);
                     press(&mut app, KeyCode::Right);
                 }
+            }
+        }
+    }
+
+    /// Focus shows the words and nothing else: no song, controls or bars.
+    #[test]
+    fn focus_shows_only_the_lyrics() {
+        let track = TrackInfo {
+            uri: "spotify:track:a".into(),
+            title: "Title".into(),
+            artists: vec!["Someone".into()],
+            duration_ms: 200_000,
+            ..TrackInfo::default()
+        };
+        let words = Lyrics::Synced(vec![(0, "first".into()), (90_000, "second".into())]);
+        let missing = "No lyrics for this song.";
+        for (w, h) in [(80, 13), (50, 13), (30, 6)] {
+            for (lyrics, expected) in [
+                (words.clone(), "firstsecond"),
+                (Lyrics::NotFound, missing),
+                (Lyrics::Loading, "♪"),
+            ] {
+                let now = Instant::now();
+                let mut app = App::new(false, true, true);
+                let connected = ConnectionState::Connected {
+                    username: "me".into(),
+                };
+                app.on_engine(Event::Connection(connected), now);
+                app.on_engine(Event::Playback(PlaybackUpdate::Track(track.clone())), now);
+                app.lyrics = lyrics;
+                app.look = Look::Focus;
+                let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                // Settled: "second" is the next line, so it reads clearly.
+                app.on_engine(Event::Playback(PlaybackUpdate::Position(60_000)), now);
+                let at = now + Duration::from_secs(5);
+                terminal.draw(|f| super::draw(f, &mut app, at)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+                assert_eq!(text.replace(' ', ""), expected.replace(' ', ""), "{w}x{h}");
             }
         }
     }
